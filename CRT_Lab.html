@@ -73,21 +73,17 @@ header{
 .pill.active{border-color:var(--accent);color:var(--accent);box-shadow:0 0 0 1px #00ff9c33 inset}
 
 main.workspace{
-  display:grid;
-  grid-template-columns:1.25fr 380px;
-  gap:16px;
+  display:block;
   padding:16px;
   height:calc(100vh - 72px);
   min-height:0;
-}
-@media(max-width:1100px){
-  main.workspace{grid-template-columns:1fr;grid-template-rows:auto 1fr}
 }
 
 .preview-panel{
   background:var(--panel);
   border:1px solid var(--border);
   border-radius:14px;
+  height:100%;
   display:flex;flex-direction:column;min-height:0;
   overflow:hidden;
   box-shadow:0 10px 30px #00000066;
@@ -152,28 +148,42 @@ main.workspace{
   mix-blend-mode:screen;
 }
 .stats{
-  display:flex;gap:16px;flex-wrap:wrap;
-  padding:10px 12px;border-top:1px solid var(--border);
+  display:grid;grid-template-columns:1fr 1fr;gap:8px 12px;
+  padding:10px 12px;margin-bottom:12px;border:1px solid var(--border);border-radius:10px;
   background:#0d0f12;font-family:var(--mono);font-size:11px;color:#9aa0a6
 }
 .stats b{color:#d1d5db;font-weight:600}
 
 .controls-panel{
   background:var(--panel);
-  border:1px solid var(--border);
-  border-radius:14px;
-  display:flex;flex-direction:column;min-height:0;overflow:hidden
+  border:1px solid #123626;
+  display:flex;flex-direction:column;min-height:0;overflow:hidden;
+  position:fixed;top:0;right:0;bottom:0;width:min(430px,94vw);z-index:80;
+  box-shadow:-20px 0 60px #000000cc, inset 0 0 60px #00ff9c08;
+  transform:translateX(102%);visibility:hidden;
+  transition:transform .28s cubic-bezier(.2,.8,.2,1),visibility .28s;
 }
+.controls-panel.open{transform:none;visibility:visible}
+.adv-backdrop{
+  position:fixed;inset:0;z-index:70;background:rgba(0,0,0,.6);
+  -webkit-backdrop-filter:blur(2px);backdrop-filter:blur(2px);
+  opacity:0;pointer-events:none;transition:opacity .2s;
+}
+.adv-backdrop.open{opacity:1;pointer-events:auto}
+body.adv-open{overflow:hidden}
 .controls-head{
   padding:12px;border-bottom:1px solid var(--border);
-  display:flex;align-items:center;justify-content:space-between
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:space-between;
+  position:sticky;top:0;z-index:2;background:var(--panel)
 }
-.controls-head h2{margin:0;font-size:13px;text-transform:uppercase;letter-spacing:.12em;color:#b6bcc6;font-family:var(--mono)}
+.controls-head h2{margin:0;flex:1 1 auto;font-size:13px;text-transform:uppercase;letter-spacing:.12em;color:#b6bcc6;font-family:var(--mono)}
 .toggle-edu{font-family:var(--mono);font-size:11px;color:#9aa0a6;background:transparent;border:1px solid var(--border);padding:6px 8px;border-radius:6px;cursor:pointer}
 .toggle-edu:hover{color:#e5e7eb;border-color:#3a414d}
+.adv-close{padding:6px 8px;font-size:11px;color:#9fe7c6}
+#advancedBtn.active{background:#0e251c;border-color:var(--accent);color:var(--accent);box-shadow:0 0 0 1px #00ff9c33 inset}
 
 .controls{
-  overflow:auto;padding:12px;
+  flex:1;min-height:0;overflow:auto;padding:12px;
   scrollbar-width:thin;scrollbar-color:#2a2f36 transparent
 }
 .group{
@@ -227,7 +237,7 @@ select, .seg{
 }
 
 .edu{
-  position:fixed;right:16px;bottom:16px;z-index:40;
+  position:fixed;right:16px;bottom:16px;z-index:120;
   width:360px;max-width:calc(100vw - 32px);
   background:#0c0f13;border:1px solid var(--border);border-radius:12px;
   box-shadow:0 20px 60px #000000aa;transform:translateY(20px);opacity:0;pointer-events:none;transition:.25s
@@ -352,6 +362,8 @@ header{
 
 /* Sliders get a glowing phosphor thumb + track */
 input[type=range]{background:linear-gradient(#0b0f0d,#0b0f0d);accent-color:var(--accent)}
+input[type=range]:disabled{opacity:.35;cursor:not-allowed}
+.signal-off{opacity:.4;pointer-events:none}
 input[type=range]::-webkit-slider-thumb{box-shadow:0 0 8px #00ff9c88,0 0 2px #00ff9c}
 input[type=range]::-moz-range-thumb{box-shadow:0 0 8px #00ff9c88,0 0 2px #00ff9c}
 
@@ -427,10 +439,10 @@ input[type=range]:focus-visible::-moz-range-thumb{box-shadow:0 0 0 3px #00ff9c66
   .preview-panel{margin-bottom:12px}
 
   /* Toolbar: full-width, horizontally scrollable so every button stays reachable */
-  .preview-top{flex-wrap:nowrap;align-items:stretch}
+  .preview-top{flex-wrap:wrap;align-items:stretch;row-gap:8px}
   .preview-top .left{flex-shrink:1}
   .preview-top .title-mono{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .actions{flex-wrap:nowrap;overflow-x:auto;padding-bottom:2px}
+  .actions{flex-wrap:wrap;justify-content:flex-start;overflow:visible;padding-bottom:0;row-gap:8px}
 
   /* Let the tube size to the viewport width; cap height so portrait never clips it */
   .crt-stage{padding:10px;display:block}
@@ -440,9 +452,15 @@ input[type=range]:focus-visible::-moz-range-thumb{box-shadow:0 0 0 3px #00ff9c66
     padding:14px;border-radius:16px;
   }
 
-  /* No cramped internal scroll box; the control list flows down the page */
-  .controls-panel{overflow:visible}
-  .controls{overflow:visible;padding:10px}
+  /* Advanced settings slide up as a bottom sheet */
+  .controls-panel{
+    top:auto;left:0;right:0;bottom:0;width:auto;max-height:88vh;
+    border-left:0;border-top:1px solid #123626;border-radius:18px 18px 0 0;
+    transform:translateY(102%);
+  }
+  .controls-panel.open{transform:none}
+  .controls{overflow-y:auto;padding:10px}
+  .controls-head{flex-wrap:wrap;background:var(--panel);border-radius:18px 18px 0 0}
   .group{margin-bottom:14px}
 
   /* ~44px minimum touch targets (WCAG 2.5.5) */
@@ -460,7 +478,7 @@ input[type=range]:focus-visible::-moz-range-thumb{box-shadow:0 0 0 3px #00ff9c66
   .edu{left:8px;right:8px;bottom:8px;width:auto;max-width:none}
   .edu-body{max-height:60vh}
 
-  .stats{font-size:11px;gap:12px}
+  .stats{font-size:11px;gap:8px 12px}
 }
 </style>
 </head>
@@ -490,6 +508,7 @@ input[type=range]:focus-visible::-moz-range-thumb{box-shadow:0 0 0 3px #00ff9c66
       <div class="preview-top">
         <div class="left"><div class="led"></div><div class="title-mono">LIVE PREVIEW, WebGL2</div></div>
         <div class="actions">
+          <button class="btn" id="advancedBtn" aria-controls="advancedPanel" aria-expanded="false" title="Show advanced CRT settings">⚙ Advanced</button>
           <button class="btn" id="playBtn" style="display:none">⏸ Pause</button>
           <button class="btn" id="clearBtn" title="Remove the current image/video, keep all settings" aria-label="Clear media without changing settings">Clear</button>
           <button class="btn" id="resetBtn" title="Remove media and reset all settings to neutral" aria-label="Reset: remove media and reset all settings to neutral">↺ Reset</button>
@@ -505,21 +524,22 @@ input[type=range]:focus-visible::-moz-range-thumb{box-shadow:0 0 0 3px #00ff9c66
           </div>
         </div>
       </div>
-      <div class="stats" id="stats">
-        <div>INPUT: <b id="s-in">N/A</b></div>
-        <div>CRT: <b id="s-crt">640×480</b></div>
-        <div>DOT PITCH: <b id="s-pitch">0.28mm</b> <span id="s-pitch-label">(nominal dot pitch)</span></div>
-        <div>REFRESH: <b id="s-fps">60 Hz</b></div>
-        <div>PHOSPHOR: <b id="s-phos">P22</b></div>
-      </div>
     </section>
 
-    <aside class="controls-panel">
+    <aside class="controls-panel" id="advancedPanel" role="dialog" aria-modal="true" aria-labelledby="advTitle" aria-hidden="true" inert>
       <div class="controls-head">
-        <h2>CRT Parameters</h2>
+        <h2 id="advTitle">Advanced Settings</h2>
         <button class="toggle-edu" id="eduToggle">Why CRTs looked like this?</button>
+        <button class="btn adv-close" id="advancedClose" aria-label="Close advanced settings">Close</button>
       </div>
       <div class="controls">
+        <div class="stats" id="stats">
+          <div>INPUT: <b id="s-in">N/A</b></div>
+          <div>CRT: <b id="s-crt">640×480</b></div>
+          <div>DOT PITCH: <b id="s-pitch">0.28mm</b> <span id="s-pitch-label">(nominal dot pitch)</span></div>
+          <div>REFRESH: <b id="s-fps">60 Hz</b></div>
+          <div>PHOSPHOR: <b id="s-phos">P22</b></div>
+        </div>
 
         <details class="group" open>
           <summary>Resolution & Scaling <span class="caret">›</span></summary>
@@ -587,10 +607,15 @@ input[type=range]:focus-visible::-moz-range-thumb{box-shadow:0 0 0 3px #00ff9c66
         <details class="group" open>
           <summary>Signal <span class="caret">›</span></summary>
           <div class="group-body">
-            <div class="row"><label>Dot Crawl <span class="tip" data-tip="NTSC 3.58MHz subcarrier interferes with luma, causing crawling checkerboards on color edges.">?</span></label><div class="val" id="v-crawl">12%</div></div>
-            <input type="range" id="c-crawl" min="0" max="100" value="12">
-            <div class="row"><label>Color Bleed <span class="tip" data-tip="Chroma bandwidth was limited (~0.5MHz), smearing color horizontally.">?</span></label><div class="val" id="v-bleed">10%</div></div>
-            <input type="range" id="c-bleed" min="0" max="100" value="10">
+            <div class="row"><label>Signal Path <span class="tip" data-tip="Composite runs the image through an NTSC-style encoder and decoder: Y'IQ, a 3.58MHz subcarrier, and a 2D comb. RGB / direct skips it, as a VGA or arcade monitor did.">?</span></label></div>
+            <select id="c-composite">
+              <option value="0" selected>RGB / direct</option>
+              <option value="1">Composite (NTSC)</option>
+            </select>
+            <div class="row"><label>Dot Crawl <span class="tip" data-tip="Residual 3.58MHz subcarrier in the luma. The comb decoder and this control produce the crawling checkerboards on color edges.">?</span></label><div class="val" id="v-crawl">0%</div></div>
+            <input type="range" id="c-crawl" min="0" max="100" value="0">
+            <div class="row"><label>Color Bleed <span class="tip" data-tip="Composite chroma bandwidth. The encoder low-passes I/Q, smearing color horizontally.">?</span></label><div class="val" id="v-bleed">0%</div></div>
+            <input type="range" id="c-bleed" min="0" max="100" value="0">
             <div class="row"><label>Interlace Flicker <span class="tip" data-tip="480i draws odd/even fields at 60Hz. Our eyes saw flicker on thin lines.">?</span></label><div class="val" id="v-inter">8%</div></div>
             <input type="range" id="c-inter" min="0" max="100" value="8">
             <div class="row"><label>Signal Noise</label><div class="val" id="v-noise">6%</div></div>
@@ -630,6 +655,8 @@ input[type=range]:focus-visible::-moz-range-thumb{box-shadow:0 0 0 3px #00ff9c66
   </main>
 </div>
 
+<div class="adv-backdrop" id="advBackdrop" aria-hidden="true"></div>
+
 <div class="edu" id="edu">
   <div class="edu-head">
     <span>Why CRTs Looked Like This</span>
@@ -642,6 +669,7 @@ input[type=range]:focus-visible::-moz-range-thumb{box-shadow:0 0 0 3px #00ff9c66
     <p>Color CRTs use red/green/blue phosphor dots or stripes behind a metal mask. Sony Trinitron used vertical aperture grille wires; shadow-mask tubes used dotted triads (~0.28mm pitch).</p>
     <h4>Limited bandwidth</h4>
     <p>Composite video shared luma and chroma on one wire. The 3.58MHz NTSC color subcarrier caused <b>dot crawl</b> (checkerboards) and chroma was low-resolution, causing <b>color bleed</b>.</p>
+    <p>The TV and VHS presets run a composite model: RGB to Y'IQ, a band-limited chroma signal on the 3.58MHz subcarrier, then a 2D comb decoder. It leaves out sync, burst and a full 3D comb, so it is close, not one-to-one. The VGA and arcade presets stay RGB, as those monitors were.</p>
     <h4>Interlaced scanning</h4>
     <p>480i transmitted 240 lines at 60 fields per second (odd then even). This saved bandwidth but created flicker and twitter on fine details.</p>
     <h4>Persistence & bloom</h4>
@@ -679,15 +707,18 @@ void main(){ vUv=a_uv; gl_Position=vec4(a_pos,0.0,1.0); }`;
 // Visible triad stylization: 3/1.71 ≈ 1.75 subpixel units per CRT pixel.
 // The 0.28 mm readout is a nominal tube spec, not this simulated pitch.
 const MASK_SCALE = 1.754;
+const SUB_CYCLES = 188.315;
 const fsCRT = `#version 300 es
 precision highp float;
 in vec2 vUv; out vec4 outColor;
-uniform sampler2D u_src; uniform sampler2D u_bloom; uniform sampler2D u_prev;
+uniform sampler2D u_src; uniform sampler2D u_bloom; uniform sampler2D u_prev; uniform sampler2D u_comp;
 uniform vec2 u_crtRes; uniform vec2 u_out;
 uniform float u_time; uniform float u_curve; uniform float u_scan; uniform float u_maskI;
 uniform int u_maskT; uniform float u_bloomA; uniform float u_aberr; uniform float u_vig;
-uniform float u_noise; uniform float u_crawl; uniform float u_bleed; uniform float u_inter;
+uniform float u_noise; uniform float u_crawl; uniform float u_inter;
 uniform float u_persist; uniform float u_temp; uniform int u_tint; uniform float u_fps;
+uniform int u_composite;
+const float SUB_CYCLES = ${SUB_CYCLES.toFixed(3)};
 float rand(vec2 c){return fract(sin(dot(c,vec2(12.9898,78.233)))*43758.5453);}
 vec3 temp(float t){
   vec3 col=vec3(1.0);
@@ -696,6 +727,39 @@ vec3 temp(float t){
   col.b=mix(0.95,1.08,t);
   return col;
 }
+float subPhase(vec2 p){ return 6.28318530718*(p.x*SUB_CYCLES + floor(p.y*u_crtRes.y)*0.5); }
+vec3 decodeSignal(vec2 suv, vec2 scr){
+  float ly = 1.0/u_crtRes.y;
+  float hp = 0.5/SUB_CYCLES;
+  float c0 = texture(u_comp, suv).r;
+  float ca = texture(u_comp, suv - vec2(0.0, ly)).r;
+  float cb = texture(u_comp, suv + vec2(0.0, ly)).r;
+  float yComb = 0.25*ca + 0.5*c0 + 0.25*cb;
+  float cl = texture(u_comp, suv - vec2(hp, 0.0)).r;
+  float cr = texture(u_comp, suv + vec2(hp, 0.0)).r;
+  float yNotch = 0.25*cl + 0.5*c0 + 0.25*cr;
+  float luma = 0.5*(yComb + yNotch);
+  float chroma = c0 - luma;
+  luma += u_crawl*0.30*chroma;
+  float I = 0.0, Q = 0.0, wsum = 0.0;
+  for(int k=-2;k<=2;k++){
+    vec2 o = vec2(float(k)/u_crtRes.x, 0.0);
+    float ck = texture(u_comp, suv + o).r;
+    float cka = texture(u_comp, suv + o - vec2(0.0, ly)).r;
+    float ckb = texture(u_comp, suv + o + vec2(0.0, ly)).r;
+    float ckl = texture(u_comp, suv + o - vec2(hp, 0.0)).r;
+    float ckr = texture(u_comp, suv + o + vec2(hp, 0.0)).r;
+    float yk = 0.5*(0.25*cka + 0.5*ck + 0.25*ckb) + 0.5*(0.25*ckl + 0.5*ck + 0.25*ckr);
+    float ch = ck - yk;
+    float ph = subPhase(scr + o);
+    float w = (k==0) ? 6.0 : ((abs(k)==1) ? 4.0 : 1.0);
+    I += ch*cos(ph)*w; Q += ch*sin(ph)*w; wsum += w;
+  }
+  I = 4.0*I/wsum; Q = 4.0*Q/wsum;
+  return clamp(vec3(luma + 0.956*I + 0.621*Q,
+                    luma - 0.272*I - 0.647*Q,
+                    luma - 1.106*I + 1.703*Q), 0.0, 1.0);
+}
 void main(){
   vec2 uv=vUv;
   vec2 cd=uv-0.5; float r2=dot(cd,cd);
@@ -703,19 +767,18 @@ void main(){
   if(uv.x<0.0||uv.x>1.0||uv.y<0.0||uv.y>1.0){ outColor=vec4(0.0); return; }
   float ab = u_aberr*0.0035;
   vec3 col;
-  col.r = texture(u_src, uv+vec2(ab,0.0)).r;
-  col.g = texture(u_src, uv).g;
-  col.b = texture(u_src, uv-vec2(ab,0.0)).b;
-  if(u_bleed>0.001){
-    float b=u_bleed*0.004;
-    vec3 l=texture(u_src, uv-vec2(b,0.0)).rgb;
-    vec3 rr=texture(u_src, uv+vec2(b,0.0)).rgb;
-    col = mix(col, (l+rr+col)/3.0, u_bleed*0.65);
-  }
-  if(u_crawl>0.001){
-    float crawl = sin((uv.x*u_crtRes.x*1.8 + uv.y*u_crtRes.y*0.9)*3.14159 + u_time*60.0*0.5);
-    float edge = length(vec2(dFdx(col.r), dFdy(col.r)))*2.0;
-    col += crawl * 0.025 * u_crawl * clamp(edge*3.0,0.0,1.0);
+  if(u_composite==1){
+    if(u_aberr < 0.0001){
+      col = decodeSignal(uv, uv);
+    } else {
+      col.r = decodeSignal(uv+vec2(ab,0.0), uv+vec2(ab,0.0)).r;
+      col.g = decodeSignal(uv, uv).g;
+      col.b = decodeSignal(uv-vec2(ab,0.0), uv-vec2(ab,0.0)).b;
+    }
+  } else {
+    col.r = texture(u_src, uv+vec2(ab,0.0)).r;
+    col.g = texture(u_src, uv).g;
+    col.b = texture(u_src, uv-vec2(ab,0.0)).b;
   }
   float fy = uv.y * u_crtRes.y;
   float f = fract(fy);
@@ -770,6 +833,31 @@ void main(){
   outColor = vec4(pow(clamp(col,0.0,1.0), vec3(1.0/2.2)), 1.0);
 }`;
 
+const fsComp = `#version 300 es
+precision highp float;
+in vec2 vUv; out vec4 outColor;
+uniform sampler2D u_src; uniform vec2 u_res; uniform float u_bleed;
+const float TAU = 6.28318530718;
+const float SUB_CYCLES = ${SUB_CYCLES.toFixed(3)};
+void main(){
+  float radius = 0.5 + u_bleed*3.2;
+  float ds = radius*0.5/u_res.x;
+  vec3 c0 = texture(u_src, vUv).rgb;
+  float i = 0.0, q = 0.0, wsum = 0.0;
+  for(int k=-2;k<=2;k++){
+    float w = (k==0) ? 6.0 : ((abs(k)==1) ? 4.0 : 1.0);
+    vec3 c = texture(u_src, vUv + vec2(float(k)*ds, 0.0)).rgb;
+    i += dot(c, vec3(0.596,-0.274,-0.322))*w;
+    q += dot(c, vec3(0.211,-0.523,0.312))*w;
+    wsum += w;
+  }
+  i /= wsum; q /= wsum;
+  float y = dot(c0, vec3(0.299,0.587,0.114));
+  float ph = TAU*(vUv.x*SUB_CYCLES + floor(vUv.y*u_res.y)*0.5);
+  float comp = y + 0.5*(i*cos(ph) + q*sin(ph));
+  outColor = vec4(clamp(comp,0.0,1.0), 0.0, 0.0, 1.0);
+}`;
+
 const fsBlur = `#version 300 es
 precision highp float; in vec2 vUv; out vec4 outColor;
 uniform sampler2D u_tex; uniform vec2 u_dir; uniform vec2 u_res;
@@ -799,6 +887,7 @@ function program(vsSrc, fsSrc){
 }
 const progCRT = program(vs, fsCRT);
 const progBlur = program(vs, fsBlur);
+const progComp = program(vs, fsComp);
 
 const quad = gl.createBuffer();
 gl.bindBuffer(gl.ARRAY_BUFFER, quad);
@@ -817,6 +906,7 @@ function setupVAO(prog){
 }
 const vaoCRT = setupVAO(progCRT);
 const vaoBlur = setupVAO(progBlur);
+const vaoComp = setupVAO(progComp);
 
 const uCRT = {
   src: gl.getUniformLocation(progCRT, 'u_src'),
@@ -834,17 +924,23 @@ const uCRT = {
   vig: gl.getUniformLocation(progCRT, 'u_vig'),
   noise: gl.getUniformLocation(progCRT, 'u_noise'),
   crawl: gl.getUniformLocation(progCRT, 'u_crawl'),
-  bleed: gl.getUniformLocation(progCRT, 'u_bleed'),
   inter: gl.getUniformLocation(progCRT, 'u_inter'),
   persist: gl.getUniformLocation(progCRT, 'u_persist'),
   temp: gl.getUniformLocation(progCRT, 'u_temp'),
   tint: gl.getUniformLocation(progCRT, 'u_tint'),
-  fps: gl.getUniformLocation(progCRT, 'u_fps')
+  fps: gl.getUniformLocation(progCRT, 'u_fps'),
+  comp: gl.getUniformLocation(progCRT, 'u_comp'),
+  composite: gl.getUniformLocation(progCRT, 'u_composite')
 };
 const uBlur = {
   tex: gl.getUniformLocation(progBlur, 'u_tex'),
   dir: gl.getUniformLocation(progBlur, 'u_dir'),
   res: gl.getUniformLocation(progBlur, 'u_res')
+};
+const uComp = {
+  src: gl.getUniformLocation(progComp, 'u_src'),
+  res: gl.getUniformLocation(progComp, 'u_res'),
+  bleed: gl.getUniformLocation(progComp, 'u_bleed')
 };
 
 function tex(){
@@ -855,7 +951,7 @@ function tex(){
   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
   return t;
 }
-const tSrc = tex(), tBloomA = tex(), tBloomB = tex(), tPrev = tex();
+const tSrc = tex(), tBloomA = tex(), tBloomB = tex(), tPrev = tex(), tComp = tex();
 function makeFBO(t,w,h){
   const f=gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER,f);
   gl.bindTexture(gl.TEXTURE_2D,t); gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,w,h,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
@@ -866,7 +962,18 @@ let W=1280,H=960;
 const fboA = makeFBO(tBloomA,W,H);
 const fboB = makeFBO(tBloomB,W,H);
 const fboPrev = makeFBO(tPrev,W,H);
+let compW=640, compH=480;
+const fboComp = makeFBO(tComp,compW,compH);
 gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+function ensureComp(w,h){
+  if(w===compW && h===compH) return;
+  compW=w; compH=h;
+  gl.bindTexture(gl.TEXTURE_2D,tComp);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,w,h,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,fboComp);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,tComp,0);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+}
 
 const state = {
   srcImg:null, srcVideo:$('#videoSrc'), isVideo:false,
@@ -874,7 +981,8 @@ const state = {
   scan:0.32, bloom:0.26, brad:0.30, persist:0.05,
   curve:0.06, vig:0.35,
   temp:0.72, tint:0, ca:0.18, maskT:2, maskI:0.35,
-  crawl:0.12, bleed:0.10, inter:0.08, noise:0.06,
+  crawl:0, bleed:0, inter:0.08, noise:0.06,
+  composite:false,
   audioMode: 'pass',
   whine: 0.25, hum: 0.15, wow: 0.08, audioNoise: 0.12,
 };
@@ -1101,6 +1209,7 @@ function uploadSource(){
   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
   $('#s-in').textContent = state.isVideo? `${state.srcVideo.videoWidth}×${state.srcVideo.videoHeight}` : `${state.srcImg.naturalWidth}×${state.srcImg.naturalHeight}`;
   $('#s-crt').textContent = `${tw}×${th}`;
+  ensureComp(tw, th);
 }
 
 let exportInProgress = false;
@@ -1116,6 +1225,16 @@ function render(t){
   lastFrame=now;
   if(state.isVideo && state.srcVideo.readyState>=2){ uploadSource(); }
   if(!state.srcImg && !state.isVideo){ rafId = requestAnimationFrame(render); return; }
+
+  if (state.composite) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER,fboComp);
+    gl.viewport(0,0,state.crtRes[0],state.crtRes[1]);
+    gl.useProgram(progComp); gl.bindVertexArray(vaoComp);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D,tSrc); gl.uniform1i(uComp.src,0);
+    gl.uniform2f(uComp.res, state.crtRes[0], state.crtRes[1]);
+    gl.uniform1f(uComp.bleed, state.bleed);
+    gl.drawArrays(gl.TRIANGLES,0,6);
+  }
 
   gl.bindFramebuffer(gl.FRAMEBUFFER,fboA); gl.viewport(0,0,W,H);
   gl.useProgram(progBlur); gl.bindVertexArray(vaoBlur);
@@ -1134,6 +1253,7 @@ function render(t){
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D,tSrc); gl.uniform1i(uCRT.src,0);
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D,tBloomB); gl.uniform1i(uCRT.bloom,1);
   gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D,tPrev); gl.uniform1i(uCRT.prev,2);
+  gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D,tComp); gl.uniform1i(uCRT.comp,3);
   gl.uniform2f(uCRT.crtRes, state.crtRes[0], state.crtRes[1]);
   gl.uniform2f(uCRT.out, W,H);
   gl.uniform1f(uCRT.time, now);
@@ -1146,12 +1266,12 @@ function render(t){
   gl.uniform1f(uCRT.vig, state.vig);
   gl.uniform1f(uCRT.noise, state.noise);
   gl.uniform1f(uCRT.crawl, state.crawl);
-  gl.uniform1f(uCRT.bleed, state.bleed);
   gl.uniform1f(uCRT.inter, state.inter);
   gl.uniform1f(uCRT.persist, state.isVideo? state.persist : 0);
   gl.uniform1f(uCRT.temp, state.temp);
   gl.uniform1i(uCRT.tint, state.tint);
   gl.uniform1f(uCRT.fps, state.fps);
+  gl.uniform1i(uCRT.composite, state.composite ? 1 : 0);
   gl.drawArrays(gl.TRIANGLES,0,6);
 
   gl.bindTexture(gl.TEXTURE_2D,tPrev);
@@ -1176,6 +1296,36 @@ bindRange('#c-whine','whine'); bindRange('#c-hum','hum'); bindRange('#c-wow','wo
 
 $('#c-res').addEventListener('change',uploadSource);
 $('#c-mask').addEventListener('change',e=>{ state.maskT=parseInt(e.target.value); updatePitchStat(); });
+function updateSignalControls(){
+  const on = !!state.composite;
+  ['#c-crawl','#c-bleed'].forEach(sel=>{
+    const el = $(sel); if(!el) return;
+    el.disabled = !on;
+    const row = el.previousElementSibling;
+    if(row) row.classList.toggle('signal-off', !on);
+  });
+}
+$('#c-composite').addEventListener('change',e=>{ state.composite = e.target.value === '1'; updateSignalControls(); });
+updateSignalControls();
+
+// Advanced drawer
+const advPanel=$('#advancedPanel'), advBtn=$('#advancedBtn'), advClose=$('#advancedClose'), advBackdrop=$('#advBackdrop');
+let advOpen=false;
+function setAdvanced(open){
+  advOpen=open;
+  advPanel.classList.toggle('open',open);
+  advBackdrop.classList.toggle('open',open);
+  advBtn.classList.toggle('active',open);
+  advBtn.setAttribute('aria-expanded', open?'true':'false');
+  advPanel.setAttribute('aria-hidden', open?'false':'true');
+  if(open) advPanel.removeAttribute('inert'); else advPanel.setAttribute('inert','');
+  document.body.classList.toggle('adv-open',open);
+  if(open) setTimeout(()=>{ if(advOpen) advClose.focus(); },320); else advBtn.focus();
+}
+advBtn.addEventListener('click',()=>setAdvanced(true));
+advClose.addEventListener('click',()=>setAdvanced(false));
+advBackdrop.addEventListener('click',()=>setAdvanced(false));
+document.addEventListener('keydown',e=>{ if(e.key==='Escape'&&advOpen) setAdvanced(false); });
 
 function updatePitchStat() {
   const el = $('#s-pitch'), lbl = $('#s-pitch-label');
@@ -1372,8 +1522,8 @@ $('#exportVideoBtn').addEventListener('click', async () => {
   // Declare resources outside try so finally can clean them up
   let mediaRecorder = null;
   let recordingPromise = null;
-  let expSrcTex = null, expBloomTexA = null, expBloomTexB = null, expPrevTex = null, expCRTTex = null;
-  let expSrcFBO = null, expBloomFBO_A = null, expBloomFBO_B = null, expCRTFBO = null;
+  let expSrcTex = null, expBloomTexA = null, expBloomTexB = null, expPrevTex = null, expCRTTex = null, expCompTex = null;
+  let expSrcFBO = null, expBloomFBO_A = null, expBloomFBO_B = null, expCRTFBO = null, expCompFBO = null;
 
   try {
     const videoWidth = v.videoWidth;
@@ -1427,8 +1577,10 @@ $('#exportVideoBtn').addEventListener('click', async () => {
     expBloomTexB = createExportTexture(expW, expH);
     expPrevTex = createExportTexture(expW, expH);
     expCRTTex = createExportTexture(expW, expH);
+    expCompTex = createExportTexture(state.crtRes[0], state.crtRes[1]);
 
     expSrcFBO = createExportFBO(expSrcTex);
+    expCompFBO = createExportFBO(expCompTex);
     expBloomFBO_A = createExportFBO(expBloomTexA);
     expBloomFBO_B = createExportFBO(expBloomTexB);
     expCRTFBO = gl.createFramebuffer();
@@ -1462,6 +1614,17 @@ $('#exportVideoBtn').addEventListener('click', async () => {
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, exportOff);
 
+      if (state.composite) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, expCompFBO);
+        gl.viewport(0, 0, state.crtRes[0], state.crtRes[1]);
+        gl.useProgram(progComp); gl.bindVertexArray(vaoComp);
+        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, expSrcTex);
+        gl.uniform1i(uComp.src, 0);
+        gl.uniform2f(uComp.res, state.crtRes[0], state.crtRes[1]);
+        gl.uniform1f(uComp.bleed, state.bleed);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+      }
+
       // --- Bloom pass (horizontal) ---
       gl.bindFramebuffer(gl.FRAMEBUFFER, expBloomFBO_A);
       gl.viewport(0, 0, expW, expH);
@@ -1494,6 +1657,9 @@ $('#exportVideoBtn').addEventListener('click', async () => {
       gl.activeTexture(gl.TEXTURE2);
       gl.bindTexture(gl.TEXTURE_2D, expPrevTex);
       gl.uniform1i(uCRT.prev, 2);
+      gl.activeTexture(gl.TEXTURE3);
+      gl.bindTexture(gl.TEXTURE_2D, expCompTex);
+      gl.uniform1i(uCRT.comp, 3);
       gl.uniform2f(uCRT.crtRes, state.crtRes[0], state.crtRes[1]);
       gl.uniform2f(uCRT.out, expW, expH);
       gl.uniform1f(uCRT.time, targetTime);
@@ -1506,12 +1672,12 @@ $('#exportVideoBtn').addEventListener('click', async () => {
       gl.uniform1f(uCRT.vig, state.vig);
       gl.uniform1f(uCRT.noise, state.noise);
       gl.uniform1f(uCRT.crawl, state.crawl);
-      gl.uniform1f(uCRT.bleed, state.bleed);
       gl.uniform1f(uCRT.inter, state.inter);
       gl.uniform1f(uCRT.persist, 0); // no persistence in export
       gl.uniform1f(uCRT.temp, state.temp);
       gl.uniform1i(uCRT.tint, state.tint);
       gl.uniform1f(uCRT.fps, state.fps);
+      gl.uniform1i(uCRT.composite, state.composite ? 1 : 0);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
 
       // Read pixels into capCanvas
@@ -1564,8 +1730,8 @@ $('#exportVideoBtn').addEventListener('click', async () => {
     if (mediaRecorder && mediaRecorder.state !== 'inactive') {
       try { mediaRecorder.stop(); } catch(e){}
     }
-    [expSrcTex, expBloomTexA, expBloomTexB, expPrevTex, expCRTTex].forEach(t => { if(t) gl.deleteTexture(t); });
-    [expSrcFBO, expBloomFBO_A, expBloomFBO_B, expCRTFBO].forEach(f => { if(f) gl.deleteFramebuffer(f); });
+    [expSrcTex, expBloomTexA, expBloomTexB, expPrevTex, expCRTTex, expCompTex].forEach(t => { if(t) gl.deleteTexture(t); });
+    [expSrcFBO, expBloomFBO_A, expBloomFBO_B, expCRTFBO, expCompFBO].forEach(f => { if(f) gl.deleteFramebuffer(f); });
 
     exportInProgress = false;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -1584,11 +1750,11 @@ $('#cancelExport').addEventListener('click', () => {
 
 // presets
 const presets={
- trinitron:{res:'640x480',scan:72,bloom:58,brad:48,persist:12,curve:8,vig:58,temp:28,tint:0,ca:22,mask:1,maskI:52,crawl:58,bleed:48,inter:52,noise:18,fps:60,whine:35,hum:25,wow:12,audioNoise:18,audio:'authentic'},
- vga:{res:'640x480',scan:32,bloom:26,brad:30,persist:5,curve:5,vig:35,temp:72,tint:0,ca:18,mask:2,maskI:35,crawl:12,bleed:10,inter:8,noise:6,fps:60,whine:15,hum:10,wow:4,audioNoise:8,audio:'pass'},
- arcade:{res:'256x224',scan:92,bloom:52,brad:46,persist:18,curve:24,vig:52,temp:35,tint:0,ca:28,mask:3,maskI:70,crawl:5,bleed:8,inter:0,noise:14,fps:60,whine:45,hum:30,wow:18,audioNoise:22,audio:'authentic'},
- green:{res:'640x480',scan:62,bloom:34,brad:38,persist:42,curve:14,vig:40,temp:10,tint:2,ca:0,mask:0,maskI:0,crawl:0,bleed:0,inter:12,noise:10,fps:60,whine:20,hum:35,wow:6,audioNoise:15,audio:'authentic'},
- vhs:{res:'320x240',scan:52,bloom:44,brad:55,persist:14,curve:16,vig:54,temp:22,tint:0,ca:34,mask:2,maskI:38,crawl:82,bleed:78,inter:78,noise:48,fps:30,whine:30,hum:40,wow:25,audioNoise:35,audio:'authentic'},
+ trinitron:{res:'640x480',scan:72,bloom:58,brad:48,persist:12,curve:8,vig:58,temp:28,tint:0,ca:22,mask:1,maskI:52,crawl:58,bleed:48,inter:52,noise:18,fps:60,whine:35,hum:25,wow:12,audioNoise:18,audio:'authentic',comp:1},
+ vga:{res:'640x480',scan:32,bloom:26,brad:30,persist:5,curve:5,vig:35,temp:72,tint:0,ca:18,mask:2,maskI:35,crawl:0,bleed:0,inter:8,noise:6,fps:60,whine:15,hum:10,wow:4,audioNoise:8,audio:'pass',comp:0},
+ arcade:{res:'256x224',scan:92,bloom:52,brad:46,persist:18,curve:24,vig:52,temp:35,tint:0,ca:28,mask:3,maskI:70,crawl:0,bleed:0,inter:0,noise:14,fps:60,whine:45,hum:30,wow:18,audioNoise:22,audio:'authentic',comp:0},
+ green:{res:'640x480',scan:62,bloom:34,brad:38,persist:42,curve:14,vig:40,temp:10,tint:2,ca:0,mask:0,maskI:0,crawl:0,bleed:0,inter:12,noise:10,fps:60,whine:20,hum:35,wow:6,audioNoise:15,audio:'authentic',comp:0},
+ vhs:{res:'320x240',scan:52,bloom:44,brad:55,persist:14,curve:16,vig:54,temp:22,tint:0,ca:34,mask:2,maskI:38,crawl:82,bleed:78,inter:78,noise:48,fps:30,whine:30,hum:40,wow:25,audioNoise:35,audio:'authentic',comp:1},
 };
 $('#presets').addEventListener('click',e=>{
   const b=e.target.closest('.pill'); if(!b) return;
@@ -1597,10 +1763,12 @@ $('#presets').addEventListener('click',e=>{
   $('#c-res').value=p.res;
   [['#c-scan',p.scan],['#c-bloom',p.bloom],['#c-brad',p.brad],['#c-persist',p.persist],['#c-curve',p.curve],['#c-vig',p.vig],['#c-temp',p.temp],['#c-ca',p.ca],['#c-maskint',p.maskI],['#c-crawl',p.crawl],['#c-bleed',p.bleed],['#c-inter',p.inter],['#c-noise',p.noise],['#c-whine',p.whine],['#c-hum',p.hum],['#c-wow',p.wow],['#c-an',p.audioNoise]].forEach(([sel,v])=>{$(sel).value=v;$(sel).dispatchEvent(new Event('input'))});
   $('#c-mask').value=p.mask; state.maskT=p.mask; updatePitchStat();
+  $('#c-composite').value=p.comp?'1':'0'; state.composite=!!p.comp;
   [...$('#c-tint').children].forEach(btn=>btn.classList.toggle('active', parseInt(btn.dataset.v)===p.tint)); state.tint=p.tint;
   [...$('#c-fps').children].forEach(btn=>btn.classList.toggle('active', parseInt(btn.dataset.v)===p.fps)); state.fps=p.fps; $('#s-fps').textContent=p.fps+' Hz';
   state.audioMode = p.audio || 'pass';
   [...$('#c-audio').children].forEach(btn=>btn.classList.toggle('active', btn.dataset.v===state.audioMode));
+  updateSignalControls();
   uploadSource();
   if (state.isVideo) {
     state.srcVideo.muted = false;
@@ -1613,7 +1781,7 @@ const edu=$('#edu'); $('#eduToggle').onclick=()=>edu.classList.toggle('open'); $
 
 // ===== CLEAR & RESET =====
 // "Neutral" = clean pass-through baseline (minimal CRT processing).
-const neutralSettings={res:'800x600',scan:0,bloom:0,brad:0,persist:0,curve:0,vig:0,temp:30,tint:0,ca:0,mask:2,maskI:0,crawl:0,bleed:0,inter:0,noise:0,fps:60,whine:0,hum:0,wow:0,audioNoise:0,audio:'off'};
+const neutralSettings={res:'800x600',scan:0,bloom:0,brad:0,persist:0,curve:0,vig:0,temp:30,tint:0,ca:0,mask:2,maskI:0,crawl:0,bleed:0,inter:0,noise:0,fps:60,whine:0,hum:0,wow:0,audioNoise:0,audio:'off',comp:0};
 
 function clearCanvasGL(){
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);
@@ -1647,10 +1815,12 @@ function applySettings(p){
   $('#c-res').value=p.res;
   [['#c-scan',p.scan],['#c-bloom',p.bloom],['#c-brad',p.brad],['#c-persist',p.persist],['#c-curve',p.curve],['#c-vig',p.vig],['#c-temp',p.temp],['#c-ca',p.ca],['#c-maskint',p.maskI],['#c-crawl',p.crawl],['#c-bleed',p.bleed],['#c-inter',p.inter],['#c-noise',p.noise],['#c-whine',p.whine],['#c-hum',p.hum],['#c-wow',p.wow],['#c-an',p.audioNoise]].forEach(([sel,v])=>{$(sel).value=v;$(sel).dispatchEvent(new Event('input'))});
   $('#c-mask').value=p.mask; state.maskT=p.mask; updatePitchStat();
+  $('#c-composite').value=p.comp?'1':'0'; state.composite=!!p.comp;
   [...$('#c-tint').children].forEach(btn=>btn.classList.toggle('active', parseInt(btn.dataset.v)===p.tint)); state.tint=p.tint;
   [...$('#c-fps').children].forEach(btn=>btn.classList.toggle('active', parseInt(btn.dataset.v)===p.fps)); state.fps=p.fps; $('#s-fps').textContent=p.fps+' Hz';
   state.audioMode=p.audio||'pass';
   [...$('#c-audio').children].forEach(btn=>btn.classList.toggle('active', btn.dataset.v===state.audioMode));
+  updateSignalControls();
 }
 
 // Drop media AND return every setting to neutral.
@@ -1679,7 +1849,9 @@ $('#resetBtn').addEventListener('click',resetAll);
     '#eduClose':'Close the CRT explainer panel',
     '#cancelExport':'Cancel video export',
     '#exportBtn':'Export the current frame as a PNG',
-    '#exportVideoBtn':'Export the processed video as WebM'
+    '#exportVideoBtn':'Export the processed video as WebM',
+    '#advancedBtn':'Open advanced CRT settings',
+    '#advancedClose':'Close advanced settings'
   };
   Object.entries(names).forEach(([sel,label])=>{
     const el=q(sel); if(el && !el.getAttribute('aria-label')) el.setAttribute('aria-label',label);
@@ -1692,7 +1864,7 @@ $('#resetBtn').addEventListener('click',resetAll);
   const cv=q('#glCanvas');
   if(cv){ cv.setAttribute('role','img'); cv.setAttribute('aria-label','Live CRT-emulated preview of the loaded image or video'); }
   const fileIn=q('#file'); if(fileIn) fileIn.setAttribute('aria-label','Upload an image or video file to process');
-  const selLabels={'#c-res':'CRT resolution','#c-mask':'Phosphor mask type'};
+  const selLabels={'#c-res':'CRT resolution','#c-mask':'Phosphor mask type','#c-composite':'Signal path'};
   Object.entries(selLabels).forEach(([sel,l])=>{ const el=q(sel); if(el) el.setAttribute('aria-label',l); });
 
   // 4) Export modal announced as a dialog
