@@ -191,6 +191,7 @@
 
   .canvas-wrap { position: relative; max-width: 100%; display: none; }
   .canvas-wrap.visible { display: block; }
+  .canvas-wrap.drag-over { outline: 1px dashed var(--bronze); outline-offset: 4px; }
   #output { max-width: 100%; max-height: calc(100vh - 150px); display: block; image-rendering: auto; }
 
   .canvas-meta {
@@ -308,17 +309,17 @@ const CONTROLS = [
     tip: "Lifted, milky blacks", was: "The washed, milky shadows of aged prints, cross-processing and bleach-bypass — blacks that never quite reach black.", does: "Raises the shadow floor for a faded, vintage look." },
   // Texture
   { key: "grain",       group:"texture", label: "Film Grain",    min: 0, max: 60,  step: 1,   def: 18,
-    tip: "The classic analog luminance noise", was: "The physical silver-halide crystals suspended in film emulsion. Faster films needed bigger crystals, so higher ISO meant heavier grain.", does: "Adds luminance noise across the image." },
+    tip: "The classic analog luminance noise", was: "The physical silver-halide crystals suspended in film emulsion. Faster films needed bigger crystals, so higher ISO meant heavier grain.", does: "Adds film-like luminance grain, strongest in the midtones." },
   { key: "grainSize",   group:"texture", label: "Grain Size",    min: 1, max: 5,   step: 0.5, def: 1,
     tip: "Fine speckle ↔ chunky clumps", was: "Grain had a real physical size. 35mm looked coarse blown up, while medium- and large-format negatives were nearly grainless.", does: "Scales the grain from fine speckle to chunky clumps." },
   { key: "colorNoise",  group:"texture", label: "Color Noise",   min: 0, max: 40,  step: 1,   def: 8,
     tip: "Per-channel RGB speckle", was: "Chroma noise from film's separate red, green and blue dye layers — and from early digital sensors straining in low light.", does: "Adds independent noise to each color channel." },
   { key: "roughness",   group:"texture", label: "Roughness",     min: 0, max: 50,  step: 1,   def: 12,
-    tip: "Micro-contrast texture", was: "The fine micro-texture of a real photographic surface — the opposite of the plasticky, over-smoothed look of AI renders.", does: "Adds luminance micro-contrast to disrupt smooth gradients." },
+    tip: "Luminance noise texture", was: "The fine, uneven surface of real film and optics — the opposite of the plasticky, over-smoothed look of AI renders.", does: "Adds brightness-weighted luminance noise to disrupt smooth gradients." },
   { key: "softness",    group:"texture", label: "Softness",      min: 0, max: 10,  step: 0.1, def: 0,
     tip: "Optical diffusion / blur", was: "Lens diffusion and film's inherent lack of digital bite. Real optics never resolved the razor-perfect edges AI invents.", does: "Applies a gentle optical blur before the grain lands." },
   { key: "chromatic",   group:"texture", label: "Chromatic Ab.", min: 0, max: 6,   step: 0.1, def: 1.2,
-    tip: "Lens color fringing", was: "Chromatic aberration: lenses — cheap or fast ones especially — couldn't focus every wavelength to the same point, so edges fringed color.", does: "Splits the red and blue channels sideways." },
+    tip: "Lens color fringing", was: "Chromatic aberration: lenses — cheap or fast ones especially — couldn't focus every wavelength to the same point, so edges fringed color.", does: "Splits the red and blue channels outward from the center." },
   { key: "halation",    group:"texture", label: "Halation",      min: 0, max: 100, step: 1,   def: 0,
     tip: "Glowing highlight bloom", was: "Bright light punched through the emulsion, bounced off the film base and re-exposed from behind. CineStill's removed anti-halation layer made that glow famously red.", does: "Blooms a colored glow around the brightest highlights." },
   { key: "vignette",    group:"texture", label: "Vignette",      min: 0, max: 80,  step: 1,   def: 30,
@@ -327,9 +328,9 @@ const CONTROLS = [
     tip: "Breaks color banding", was: "A trick from limited-palette displays and early scanners: scattered noise faked extra colors and hid hard steps between them.", does: "Breaks up banding in skies and flat gradients." },
 ];
 
-// ── Presets ── fully specified for faithfulness.
-// The toolkit now grades color AND texture, so each preset targets a stock's
-// documented color cast, contrast, saturation, grain and optical signature.
+// ── Presets ── eye-tuned looks, not measured film data.
+// The toolkit grades color AND texture; each preset approximates a stock's
+// characteristic color cast, contrast, saturation, grain and optical signature.
 const PRESETS = {
   "Portra 400":     { tag:"warm · fine · muted",   temperature:12,  tint:3,   saturation:90,  contrast:-12, fade:12, grain:7,  grainSize:1.5, colorNoise:3,  roughness:5,  softness:1,   chromatic:0,   halation:0,  vignette:12, dither:3 },
   "Gold 200":       { tag:"golden · nostalgic",     temperature:32,  tint:6,   saturation:112, contrast:6,   fade:8,  grain:14, grainSize:2,   colorNoise:6,  roughness:9,  softness:0.5, chromatic:0.3, halation:6,  vignette:20, dither:2 },
@@ -370,7 +371,7 @@ Object.keys(PRESETS).forEach(name => {
 panel.appendChild(presetGrid);
 const presetNote = document.createElement("div");
 presetNote.className = "preset-note";
-presetNote.textContent = "Each preset emulates the stock's color cast, contrast, grain and optics. Tweak any slider and it becomes your own.";
+presetNote.textContent = "Each preset approximates the stock's color cast, contrast, grain and optics. Tweak any slider and it becomes your own.";
 panel.appendChild(presetNote);
 
 const tooltipBox = document.createElement("div");
@@ -575,7 +576,7 @@ function grainField(W, H, gs, seed) {
   return fctx.getImageData(0, 0, W, H).data;
 }
 
-function process() {
+function process(fullRes = false) {
   const source = getSource();
   if (mode === 'image') {
     if (!srcImg.src || !srcImg.complete || !srcImg.naturalWidth) return;
@@ -583,37 +584,48 @@ function process() {
     if (!source || source.readyState < 2) return;
     videoFrameCount++;
   }
-  render(source);
+  render(source, fullRes);
 }
 
-function render(source) {
-  const W = source.videoWidth  || source.naturalWidth;
-  const H = source.videoHeight || source.naturalHeight;
+function render(source, fullRes = false) {
+  const srcW = source.videoWidth  || source.naturalWidth;
+  const srcH = source.videoHeight || source.naturalHeight;
+  const previewMax = 1280;
+  const scale = fullRes ? 1 : Math.min(1, previewMax / Math.max(srcW, srcH));
+  const W = Math.max(1, Math.round(srcW * scale));
+  const H = Math.max(1, Math.round(srcH * scale));
   canvas.width = W; canvas.height = H;
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  dimLabel.textContent = `${W} × ${H}`;
+  dimLabel.textContent = `${W} × ${H}` + (scale < 1 ? " · preview" : "");
 
   if (showOriginal) { ctx.drawImage(source, 0, 0, W, H); return; }
 
   const s = settings;
+  // Pixel-sized effects are relative to an 800 px frame, so a preset keeps
+  // the same look on a preview, a 4K image and an export.
+  const sizeScale = Math.max(W, H) / 800;
 
   // 1. Softened base (optical diffusion)
   work.width = W; work.height = H;
   const wctx = work.getContext("2d", { willReadFrequently: true });
-  wctx.filter = s.softness > 0 ? `blur(${s.softness}px)` : "none";
+  const soft = s.softness * sizeScale;
+  wctx.filter = soft > 0 ? `blur(${soft}px)` : "none";
   wctx.drawImage(source, 0, 0, W, H);
   wctx.filter = "none";
 
-  // 2. Chromatic aberration (from the softened base)
+  // 2. Radial chromatic aberration (from the softened base)
   if (s.chromatic > 0) {
-    const shift = Math.max(1, Math.round(s.chromatic));
+    const k = s.chromatic * 0.0012;
     offR.width = W; offR.height = H; offB.width = W; offB.height = H;
-    offR.getContext("2d", { willReadFrequently: true }).drawImage(work, -shift, 0, W + shift, H);
-    offB.getContext("2d", { willReadFrequently: true }).drawImage(work,  shift, 0, W - shift, H);
+    const rctx = offR.getContext("2d", { willReadFrequently: true });
+    const bctx = offB.getContext("2d", { willReadFrequently: true });
+    rctx.drawImage(work, -W*k/2, -H*k/2, W*(1+k), H*(1+k));
+    bctx.drawImage(work, 0, 0, W, H);
+    bctx.drawImage(work,  W*k/2,  H*k/2, W*(1-k), H*(1-k));
     ctx.drawImage(work, 0, 0);
     const base = ctx.getImageData(0, 0, W, H);
-    const rData = offR.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, W, H);
-    const bData = offB.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, W, H);
+    const rData = rctx.getImageData(0, 0, W, H);
+    const bData = bctx.getImageData(0, 0, W, H);
     for (let i = 0; i < base.data.length; i += 4) {
       base.data[i]     = rData.data[i];
       base.data[i + 2] = bData.data[i + 2];
@@ -628,11 +640,14 @@ function render(source) {
   const d = img.data;
 
   const seed = (mode === 'image') ? grainSeed : (grainSeed + (videoFrameCount >> 2));
-  const field = s.grain > 0 ? grainField(W, H, s.grainSize, seed) : null;
+  const field = s.grain > 0 ? grainField(W, H, s.grainSize * sizeScale, seed) : null;
   const rand = mulberry32(seed ^ 0x9e3779b9);
 
-  const tempK = s.temperature * 0.4;
-  const tintK = s.tint * 0.3;
+  const t = s.temperature / 100;
+  const u = s.tint / 100;
+  const rGain = 1 + t * 0.18 + u * 0.06;
+  const gGain = 1 - u * 0.12;
+  const bGain = 1 - t * 0.18 + u * 0.06;
   const satF  = s.saturation / 100;
   const cF    = (259 * (s.contrast + 255)) / (255 * (259 - s.contrast)); // contrast factor
   const fadeF = (255 - s.fade) / 255;
@@ -645,9 +660,8 @@ function render(source) {
       const idx = (y * W + x) * 4;
       let r = d[idx], g = d[idx+1], b = d[idx+2];
 
-      // white balance
-      if (tempK) { r += tempK; b -= tempK; }
-      if (tintK) { r += tintK * 0.5; b += tintK * 0.5; g -= tintK; }
+      // white balance (channel gains, not an offset)
+      r *= rGain; g *= gGain; b *= bGain;
 
       // saturation
       if (satF !== 1) {
@@ -668,9 +682,11 @@ function render(source) {
         g = s.fade + g * fadeF;
         b = s.fade + b * fadeF;
       }
-      // grain (size-aware luminance)
+      // grain (size-aware, strongest in the midtones)
       if (field) {
-        const n = (field[idx] / 255 - 0.5) * 2 * s.grain;
+        const glum = (0.299*r + 0.587*g + 0.114*b) / 255;
+        const mid = 4 * glum * (1 - glum);
+        const n = (field[idx] / 255 - 0.5) * 2 * s.grain * (0.3 + 0.7 * mid);
         r += n; g += n; b += n;
       }
       // color noise
@@ -688,9 +704,9 @@ function render(source) {
       // dither
       if (s.dither > 0) {
         const q = s.dither;
-        r = Math.round(r / q) * q + rand() * q;
-        g = Math.round(g / q) * q + rand() * q;
-        b = Math.round(b / q) * q + rand() * q;
+        r = Math.floor(r / q + rand()) * q;
+        g = Math.floor(g / q + rand()) * q;
+        b = Math.floor(b / q + rand()) * q;
       }
       // vignette
       if (s.vignette > 0) {
@@ -722,7 +738,8 @@ function render(source) {
       hd.data[i+3] = 255 * mask * (s.halation / 100);
     }
     hctx.putImageData(hd, 0, 0);
-    ctx.filter = `blur(${Math.round(s.halation / 8)}px)`;
+    const haloBlur = Math.max(1, Math.round((s.halation / 8) * sizeScale));
+    ctx.filter = `blur(${haloBlur}px)`;
     ctx.globalCompositeOperation = "screen";
     ctx.drawImage(halo, 0, 0);
     ctx.filter = "none";
@@ -791,6 +808,10 @@ dropZone.addEventListener("click", () => fileInput.click());
 dropZone.addEventListener("dragover", e => { e.preventDefault(); dropZone.classList.add("drag-over"); });
 dropZone.addEventListener("dragleave", () => dropZone.classList.remove("drag-over"));
 dropZone.addEventListener("drop", e => { e.preventDefault(); dropZone.classList.remove("drag-over"); loadFile(e.dataTransfer.files[0]); });
+// The drop zone is hidden after the first load, so allow a new drop on the canvas.
+canvasWrap.addEventListener("dragover", e => { e.preventDefault(); canvasWrap.classList.add("drag-over"); });
+canvasWrap.addEventListener("dragleave", () => canvasWrap.classList.remove("drag-over"));
+canvasWrap.addEventListener("drop", e => { e.preventDefault(); canvasWrap.classList.remove("drag-over"); loadFile(e.dataTransfer.files[0]); });
 fileInput.addEventListener("change", e => loadFile(e.target.files[0]));
 swapBtn.addEventListener("click", () => fileInput.click());
 cameraBtn.addEventListener("click", startCamera);
@@ -820,13 +841,15 @@ resetBtn.addEventListener("click", () => {
 
 exportBtn.addEventListener("click", () => {
   const wasOriginal = showOriginal;
-  if (wasOriginal) { showOriginal = false; process(); }
+  if (wasOriginal) showOriginal = false;
+  process(true);                 // full-resolution frame
   const a = document.createElement("a");
   const tag = activePreset ? '-' + activePreset.toLowerCase().replace(/[^\w]+/g, '') : '';
   a.download = `${sourceName}${tag}-deglazed.png`;
   a.href = canvas.toDataURL("image/png");
   a.click();
-  if (wasOriginal) { showOriginal = true; }
+  showOriginal = wasOriginal;
+  process();                     // restore the capped preview
 });
 </script>
 </body>

@@ -493,7 +493,7 @@ input[type=range]:focus-visible::-moz-range-thumb{box-shadow:0 0 0 3px #00ff9c66
           <button class="btn" id="playBtn" style="display:none">⏸ Pause</button>
           <button class="btn" id="clearBtn" title="Remove the current image/video, keep all settings" aria-label="Clear media without changing settings">Clear</button>
           <button class="btn" id="resetBtn" title="Remove media and reset all settings to neutral" aria-label="Reset: remove media and reset all settings to neutral">↺ Reset</button>
-          <button class="btn inactive" id="exportVideoBtn">Export Video</button>
+          <button class="btn inactive" id="exportVideoBtn" title="Real-time canvas capture; on a slow frame the file can run longer than the source.">Export Video</button>
           <button class="btn primary" id="exportBtn">Export PNG</button>
         </div>
       </div>
@@ -507,8 +507,8 @@ input[type=range]:focus-visible::-moz-range-thumb{box-shadow:0 0 0 3px #00ff9c66
       </div>
       <div class="stats" id="stats">
         <div>INPUT: <b id="s-in">N/A</b></div>
-        <div>CRT: <b id="s-crt">800×600</b></div>
-        <div>DOT PITCH: <b id="s-pitch">0.28mm</b> <span id="s-pitch-label">(dot pitch)</span></div>
+        <div>CRT: <b id="s-crt">640×480</b></div>
+        <div>DOT PITCH: <b id="s-pitch">0.28mm</b> <span id="s-pitch-label">(nominal dot pitch)</span></div>
         <div>REFRESH: <b id="s-fps">60 Hz</b></div>
         <div>PHOSPHOR: <b id="s-phos">P22</b></div>
       </div>
@@ -529,8 +529,8 @@ input[type=range]:focus-visible::-moz-range-thumb{box-shadow:0 0 0 3px #00ff9c66
               <option value="native">Native (no downscale)</option>
               <option value="256x224">256×224, NTSC Arcade</option>
               <option value="320x240">320×240, QVGA / VHS</option>
-              <option value="640x480">640×480, VGA / NTSC</option>
-              <option value="800x600" selected>800×600, SVGA</option>
+              <option value="640x480" selected>640×480, VGA / NTSC</option>
+              <option value="800x600">800×600, SVGA</option>
             </select>
           </div>
         </details>
@@ -668,13 +668,17 @@ input[type=range]:focus-visible::-moz-range-thumb{box-shadow:0 0 0 3px #00ff9c66
 <script type="module">
 const $ = s => document.querySelector(s);
 const canvas = $('#glCanvas');
-const gl = canvas.getContext('webgl2', { alpha:false, antialias:false, preserveDrawingBuffer:true, powerPreference:'high-performance' });
+// alpha:true keeps the default framebuffer RGBA8, so the persistence copyTexSubImage2D works.
+const gl = canvas.getContext('webgl2', { alpha:true, antialias:false, preserveDrawingBuffer:true, powerPreference:'high-performance' });
 if(!gl){ alert('WebGL2 required'); }
 
 const vs = `#version 300 es
 in vec2 a_pos; in vec2 a_uv; out vec2 vUv;
 void main(){ vUv=a_uv; gl_Position=vec4(a_pos,0.0,1.0); }`;
 
+// Visible triad stylization: 3/1.71 ≈ 1.75 subpixel units per CRT pixel.
+// The 0.28 mm readout is a nominal tube spec, not this simulated pitch.
+const MASK_SCALE = 1.754;
 const fsCRT = `#version 300 es
 precision highp float;
 in vec2 vUv; out vec4 outColor;
@@ -724,20 +728,26 @@ void main(){
     scan *= flick;
   }
   col *= scan;
+  // Mask coordinates follow the CRT raster, not the window. 3/1.71 gives
+  // about 1.7 CRT pixels per triad, so the triad count stays fixed on resize.
+  vec2 maskXY = uv * u_crtRes * ${MASK_SCALE.toFixed(4)};
   vec3 mask=vec3(1.0);
   if(u_maskT==1){
-    float x=gl_FragCoord.x; float p=mod(x,3.0);
+    float x=maskXY.x; float p=mod(x,3.0);
     if(p<1.0) mask=vec3(1.18,0.86,0.86);
     else if(p<2.0) mask=vec3(0.86,1.18,0.86);
     else mask=vec3(0.86,0.86,1.18);
   } else if(u_maskT==2){
-    float x=gl_FragCoord.x; float y=gl_FragCoord.y;
-    float p=mod(x+mod(y,2.0)*1.5,3.0);
-    if(p<1.0) mask=vec3(1.22,0.82,0.82);
-    else if(p<2.0) mask=vec3(0.82,1.22,0.82);
-    else mask=vec3(0.82,0.82,1.22);
+    // Shadow mask: staggered round dots with dark gaps.
+    float row=floor(maskXY.y/2.0);
+    float py=fract(maskXY.y/2.0);
+    float px=mod(maskXY.x+mod(row,2.0)*1.5,3.0);
+    float fx=fract(px);
+    float dot=1.0-smoothstep(0.28,0.5,length(vec2(fx-0.5,(py-0.5)*2.0)));
+    vec3 tint = px<1.0 ? vec3(1.22,0.82,0.82) : px<2.0 ? vec3(0.82,1.22,0.82) : vec3(0.82,0.82,1.22);
+    mask=mix(vec3(0.66),tint,dot);
   } else if(u_maskT==3){
-    float x=gl_FragCoord.x; float y=gl_FragCoord.y;
+    float x=maskXY.x; float y=maskXY.y;
     float mx=mod(x,3.0); float my=mod(y,2.0);
     vec3 m=vec3(0.94);
     if(mx<1.0) m.r=1.18; else if(mx<2.0) m.g=1.18; else m.b=1.18;
@@ -860,7 +870,7 @@ gl.bindFramebuffer(gl.FRAMEBUFFER,null);
 
 const state = {
   srcImg:null, srcVideo:$('#videoSrc'), isVideo:false,
-  crtRes:[800,600], fps:60,
+  crtRes:[640,480], fps:60,
   scan:0.32, bloom:0.26, brad:0.30, persist:0.05,
   curve:0.06, vig:0.35,
   temp:0.72, tint:0, ca:0.18, maskT:2, maskI:0.35,
@@ -1172,9 +1182,9 @@ function updatePitchStat() {
   if (!el) return;
   switch (state.maskT) {
     case 0: el.textContent = 'N/A';    lbl.textContent = '(off)';           break;
-    case 1: el.textContent = '0.25mm'; lbl.textContent = '(stripe pitch)';  break;
-    case 2: el.textContent = '0.28mm'; lbl.textContent = '(dot pitch)';     break;
-    case 3: el.textContent = '0.31mm'; lbl.textContent = '(slot pitch)';    break;
+    case 1: el.textContent = '0.25mm'; lbl.textContent = '(nominal stripe pitch)'; break;
+    case 2: el.textContent = '0.28mm'; lbl.textContent = '(nominal dot pitch)';   break;
+    case 3: el.textContent = '0.31mm'; lbl.textContent = '(nominal slot pitch)';  break;
   }
 }
 $('#c-tint').addEventListener('click',e=>{ if(e.target.dataset.v!==undefined){ [...$('#c-tint').children].forEach(b=>b.classList.toggle('active',b===e.target)); state.tint=parseInt(e.target.dataset.v); $('#s-phos').textContent = state.tint===2?'P1 Green':state.tint===1?'Amber':'P22'; }});
@@ -1371,8 +1381,8 @@ $('#exportVideoBtn').addEventListener('click', async () => {
     const fps = state.fps;
     const totalFrames = Math.ceil(duration * fps);
 
-    modalTitle.textContent = 'Exporting Video (no audio)';
-    modalText.textContent = `Resolution: ${videoWidth}×${videoHeight} @ ${fps}fps • ${totalFrames} frames`;
+    modalTitle.textContent = 'Exporting Video (no audio, real-time capture)';
+    modalText.textContent = `Resolution: ${videoWidth}×${videoHeight} @ ${fps}fps • ${totalFrames} frames • real-time capture`;
 
     const capCanvas = document.createElement('canvas');
     capCanvas.width = videoWidth;
@@ -1437,6 +1447,7 @@ $('#exportVideoBtn').addEventListener('click', async () => {
     const maxTime = Math.max(0, duration - 0.001);
 
     while (frameIdx < totalFrames && !exportCancel) {
+      const frameStart = performance.now();
       const targetTime = Math.min(frameIdx * frameInterval, maxTime);
       v.currentTime = targetTime;
 
@@ -1526,7 +1537,11 @@ $('#exportVideoBtn').addEventListener('click', async () => {
       progressFill.style.width = pct + '%';
       progressText.textContent = pct + '%';
 
-      await new Promise(r => requestAnimationFrame(r));
+      // MediaRecorder records in real time. Pace the frame loop to the target
+      // fps so the WebM is not played back in slow motion.
+      const wait = frameInterval * 1000 - (performance.now() - frameStart);
+      if (wait > 0) await new Promise(r => setTimeout(r, wait));
+      else await new Promise(r => requestAnimationFrame(r));
     }
 
     mediaRecorder.stop();
@@ -1570,9 +1585,9 @@ $('#cancelExport').addEventListener('click', () => {
 // presets
 const presets={
  trinitron:{res:'640x480',scan:72,bloom:58,brad:48,persist:12,curve:8,vig:58,temp:28,tint:0,ca:22,mask:1,maskI:52,crawl:58,bleed:48,inter:52,noise:18,fps:60,whine:35,hum:25,wow:12,audioNoise:18,audio:'authentic'},
- vga:{res:'800x600',scan:32,bloom:26,brad:30,persist:5,curve:5,vig:35,temp:72,tint:0,ca:18,mask:2,maskI:35,crawl:12,bleed:10,inter:8,noise:6,fps:60,whine:15,hum:10,wow:4,audioNoise:8,audio:'pass'},
+ vga:{res:'640x480',scan:32,bloom:26,brad:30,persist:5,curve:5,vig:35,temp:72,tint:0,ca:18,mask:2,maskI:35,crawl:12,bleed:10,inter:8,noise:6,fps:60,whine:15,hum:10,wow:4,audioNoise:8,audio:'pass'},
  arcade:{res:'256x224',scan:92,bloom:52,brad:46,persist:18,curve:24,vig:52,temp:35,tint:0,ca:28,mask:3,maskI:70,crawl:5,bleed:8,inter:0,noise:14,fps:60,whine:45,hum:30,wow:18,audioNoise:22,audio:'authentic'},
- green:{res:'640x480',scan:62,bloom:34,brad:38,persist:42,curve:14,vig:40,temp:10,tint:2,ca:12,mask:1,maskI:22,crawl:0,bleed:0,inter:12,noise:10,fps:60,whine:20,hum:35,wow:6,audioNoise:15,audio:'authentic'},
+ green:{res:'640x480',scan:62,bloom:34,brad:38,persist:42,curve:14,vig:40,temp:10,tint:2,ca:0,mask:0,maskI:0,crawl:0,bleed:0,inter:12,noise:10,fps:60,whine:20,hum:35,wow:6,audioNoise:15,audio:'authentic'},
  vhs:{res:'320x240',scan:52,bloom:44,brad:55,persist:14,curve:16,vig:54,temp:22,tint:0,ca:34,mask:2,maskI:38,crawl:82,bleed:78,inter:78,noise:48,fps:30,whine:30,hum:40,wow:25,audioNoise:35,audio:'authentic'},
 };
 $('#presets').addEventListener('click',e=>{
@@ -1648,15 +1663,7 @@ function resetAll(){
 $('#clearBtn').addEventListener('click',clearMedia);
 $('#resetBtn').addEventListener('click',resetAll);
 
-// demo image
-function loadDemo(){
-  const img=new Image();
-  img.crossOrigin='anonymous';
-  img.src='https://images.unsplash.com/photo-1531297484001-80022131cc8a?auto=format&fit=crop&w=1280&q=80';
-  img.onload=()=>{ state.srcImg=img; state.isVideo=false; uploadSource(); };
-  img.onerror=()=>{ state.srcImg=null; };
-}
-loadDemo();
+
 </script>
 
 <!-- ===== Progressive accessibility layer (non-destructive; no WebGL changes) ===== -->
