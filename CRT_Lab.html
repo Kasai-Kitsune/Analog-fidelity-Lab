@@ -607,10 +607,10 @@ input[type=range]:focus-visible::-moz-range-thumb{box-shadow:0 0 0 3px #00ff9c66
         <details class="group" open>
           <summary>Signal <span class="caret">›</span></summary>
           <div class="group-body">
-            <div class="row"><label>Signal Path <span class="tip" data-tip="Composite runs the image through an NTSC-style encoder and decoder: Y'IQ, a 3.58MHz subcarrier, and a 2D comb. RGB / direct skips it, as a VGA or arcade monitor did.">?</span></label></div>
+            <div class="row"><label>Signal Path <span class="tip" data-tip="Composite runs the image through an NTSC-style encoder and decoder: Y'IQ, horizontal sync, a 3.58MHz color burst, and a motion-adaptive 3D comb. RGB / direct skips it, as a VGA or arcade monitor did.">?</span></label></div>
             <select id="c-composite">
               <option value="0" selected>RGB / direct</option>
-              <option value="1">Composite (NTSC)</option>
+              <option value="1">Composite (sync + burst)</option>
             </select>
             <div class="row"><label>Dot Crawl <span class="tip" data-tip="Residual 3.58MHz subcarrier in the luma. The comb decoder and this control produce the crawling checkerboards on color edges.">?</span></label><div class="val" id="v-crawl">0%</div></div>
             <input type="range" id="c-crawl" min="0" max="100" value="0">
@@ -669,7 +669,7 @@ input[type=range]:focus-visible::-moz-range-thumb{box-shadow:0 0 0 3px #00ff9c66
     <p>Color CRTs use red/green/blue phosphor dots or stripes behind a metal mask. Sony Trinitron used vertical aperture grille wires; shadow-mask tubes used dotted triads (~0.28mm pitch).</p>
     <h4>Limited bandwidth</h4>
     <p>Composite video shared luma and chroma on one wire. The 3.58MHz NTSC color subcarrier caused <b>dot crawl</b> (checkerboards) and chroma was low-resolution, causing <b>color bleed</b>.</p>
-    <p>The TV and VHS presets run a composite model: RGB to Y'IQ, a band-limited chroma signal on the 3.58MHz subcarrier, then a 2D comb decoder. It leaves out sync, burst and a full 3D comb, so it is close, not one-to-one. The VGA and arcade presets stay RGB, as those monitors were.</p>
+    <p>The TV and VHS presets run a composite model: RGB to Y'IQ, a band-limited chroma signal with horizontal sync and a nine-cycle color burst on the 3.58MHz subcarrier, then a motion-adaptive 3D comb decoder that compares the previous frame. It leaves out vertical sync and a full field-delay comb, so it is close, not one-to-one. The VGA and arcade presets stay RGB, as those monitors were.</p>
     <h4>Interlaced scanning</h4>
     <p>480i transmitted 240 lines at 60 fields per second (odd then even). This saved bandwidth but created flicker and twitter on fine details.</p>
     <h4>Persistence & bloom</h4>
@@ -708,17 +708,34 @@ void main(){ vUv=a_uv; gl_Position=vec4(a_pos,0.0,1.0); }`;
 // The 0.28 mm readout is a nominal tube spec, not this simulated pitch.
 const MASK_SCALE = 1.754;
 const SUB_CYCLES = 188.315;
+const COMP_ACTIVE_FRAC = 0.8276;
+function compLayout(aw, ah){
+  const compW = Math.ceil(aw / COMP_ACTIVE_FRAC);
+  const blankW = compW - aw;
+  const front = blankW*0.137, syncW = blankW*0.429, back = blankW*0.434;
+  const burstStart = front + syncW + back*0.22;
+  const burstW = compW*(9/227.5);
+  const burstCenter = burstStart + burstW*0.5;
+  const quarter = (compW/227.5)*0.25;
+  return { compW, compH: ah, activeW: aw, activeH: ah,
+    activeStart: blankW/compW, activeFrac: aw/compW,
+    burstCenter: burstCenter/compW, burstQuarter: quarter/compW };
+}
 const fsCRT = `#version 300 es
 precision highp float;
 in vec2 vUv; out vec4 outColor;
-uniform sampler2D u_src; uniform sampler2D u_bloom; uniform sampler2D u_prev; uniform sampler2D u_comp;
+uniform sampler2D u_src; uniform sampler2D u_bloom; uniform sampler2D u_prev; uniform sampler2D u_comp; uniform sampler2D u_compPrev;
 uniform vec2 u_crtRes; uniform vec2 u_out;
 uniform float u_time; uniform float u_curve; uniform float u_scan; uniform float u_maskI;
 uniform int u_maskT; uniform float u_bloomA; uniform float u_aberr; uniform float u_vig;
 uniform float u_noise; uniform float u_crawl; uniform float u_inter;
 uniform float u_persist; uniform float u_temp; uniform int u_tint; uniform float u_fps;
 uniform int u_composite;
+uniform float u_activeStart; uniform float u_activeFrac; uniform float u_burstCenter; uniform float u_burstQuarter; uniform float u_tape;
 const float SUB_CYCLES = ${SUB_CYCLES.toFixed(3)};
+const float TOTAL_CYCLES = 227.5;
+const float PEDESTAL = 0.30;
+const float ACTIVE_GAIN = 0.70;
 float rand(vec2 c){return fract(sin(dot(c,vec2(12.9898,78.233)))*43758.5453);}
 vec3 temp(float t){
   vec3 col=vec3(1.0);
@@ -727,35 +744,80 @@ vec3 temp(float t){
   col.b=mix(0.95,1.08,t);
   return col;
 }
-float subPhase(vec2 p){ return 6.28318530718*(p.x*SUB_CYCLES + floor(p.y*u_crtRes.y)*0.5); }
-vec3 decodeSignal(vec2 suv, vec2 scr){
+vec3 srgbToLinear(vec3 c){
+  c = clamp(c, 0.0, 1.0);
+  return mix(c/12.92, pow((c+0.055)/1.055, vec3(2.4)), step(vec3(0.04045), c));
+}
+vec3 linearToSrgb(vec3 c){
+  c = max(c, 0.0);
+  return mix(12.92*c, 1.055*pow(c, vec3(1.0/2.4))-0.055, step(vec3(0.0031308), c));
+}
+float subPhase(vec2 p, float err){
+  return 6.28318530718*(p.x*SUB_CYCLES + floor(clamp(p.y,0.0,0.999999)*u_crtRes.y)*0.5) + err;
+}
+float sigAt(vec2 cuv){ return (texture(u_comp, cuv).r - PEDESTAL)/ACTIVE_GAIN; }
+float sigPrevAt(vec2 cuv){ return (texture(u_compPrev, cuv).r - PEDESTAL)/ACTIVE_GAIN; }
+float burstErr(sampler2D tex, float line, float y){
+  float phB = 6.28318530718*(u_burstCenter*TOTAL_CYCLES + line*0.5);
+  float s0 = texture(tex, vec2(u_burstCenter, y)).r - PEDESTAL;
+  float s1 = texture(tex, vec2(u_burstCenter+u_burstQuarter, y)).r - PEDESTAL;
+  float e = atan(s0, s1) - phB;
+  e = atan(sin(e), cos(e));
+  return clamp(e, -0.6, 0.6);
+}
+vec3 decodeSignal(vec2 auv, vec2 scr){
+  float line = floor(clamp(auv.y,0.0,0.999999)*u_crtRes.y);
+  float vwob = u_tape*0.0012*sin(u_time*0.9 + line*0.07);
+  vec2 suv = vec2(u_activeStart + auv.x*u_activeFrac, clamp(auv.y + vwob, 0.0, 1.0));
   float ly = 1.0/u_crtRes.y;
-  float hp = 0.5/SUB_CYCLES;
-  float c0 = texture(u_comp, suv).r;
-  float ca = texture(u_comp, suv - vec2(0.0, ly)).r;
-  float cb = texture(u_comp, suv + vec2(0.0, ly)).r;
+  float hp = (0.5/SUB_CYCLES)*u_activeFrac;
+  float c0 = sigAt(suv);
+  float ca = sigAt(suv - vec2(0.0, ly));
+  float cb = sigAt(suv + vec2(0.0, ly));
   float yComb = 0.25*ca + 0.5*c0 + 0.25*cb;
-  float cl = texture(u_comp, suv - vec2(hp, 0.0)).r;
-  float cr = texture(u_comp, suv + vec2(hp, 0.0)).r;
+  float cl = sigAt(suv - vec2(hp, 0.0));
+  float cr = sigAt(suv + vec2(hp, 0.0));
   float yNotch = 0.25*cl + 0.5*c0 + 0.25*cr;
   float luma = 0.5*(yComb + yNotch);
   float chroma = c0 - luma;
-  luma += u_crawl*0.30*chroma;
+  float err = burstErr(u_comp, line, clamp(auv.y,0.0,1.0));
   float I = 0.0, Q = 0.0, wsum = 0.0;
   for(int k=-2;k<=2;k++){
     vec2 o = vec2(float(k)/u_crtRes.x, 0.0);
-    float ck = texture(u_comp, suv + o).r;
-    float cka = texture(u_comp, suv + o - vec2(0.0, ly)).r;
-    float ckb = texture(u_comp, suv + o + vec2(0.0, ly)).r;
-    float ckl = texture(u_comp, suv + o - vec2(hp, 0.0)).r;
-    float ckr = texture(u_comp, suv + o + vec2(hp, 0.0)).r;
+    vec2 so = suv + vec2(o.x*u_activeFrac, 0.0);
+    float ck = sigAt(so);
+    float cka = sigAt(so - vec2(0.0, ly));
+    float ckb = sigAt(so + vec2(0.0, ly));
+    float ckl = sigAt(so - vec2(hp, 0.0));
+    float ckr = sigAt(so + vec2(hp, 0.0));
     float yk = 0.5*(0.25*cka + 0.5*ck + 0.25*ckb) + 0.5*(0.25*ckl + 0.5*ck + 0.25*ckr);
     float ch = ck - yk;
-    float ph = subPhase(scr + o);
+    float ph = subPhase(scr + o, err);
     float w = (k==0) ? 6.0 : ((abs(k)==1) ? 4.0 : 1.0);
     I += ch*cos(ph)*w; Q += ch*sin(ph)*w; wsum += w;
   }
   I = 4.0*I/wsum; Q = 4.0*Q/wsum;
+  float pErr = burstErr(u_compPrev, line, clamp(auv.y,0.0,1.0));
+  float pI = 0.0, pQ = 0.0, pW = 0.0, pLuma = 0.0;
+  for(int k=-1;k<=1;k++){
+    vec2 o = vec2(float(k)/u_crtRes.x, 0.0);
+    vec2 so = suv + vec2(o.x*u_activeFrac, 0.0);
+    float pk = sigPrevAt(so);
+    float pka = sigPrevAt(so - vec2(0.0, ly));
+    float pkb = sigPrevAt(so + vec2(0.0, ly));
+    float pL = 0.25*pka + 0.5*pk + 0.25*pkb;
+    if(k==0) pLuma = pL;
+    float pch = pk - pL;
+    float pph = subPhase(scr + o, pErr);
+    float w = (k==0) ? 2.0 : 1.0;
+    pI += pch*cos(pph)*w; pQ += pch*sin(pph)*w; pW += w;
+  }
+  pI = 4.0*pI/pW; pQ = 4.0*pQ/pW;
+  float motion = abs(luma - pLuma);
+  float w3 = (1.0 - smoothstep(0.03, 0.12, motion)) * 0.9;
+  I = mix(I, 0.5*(I+pI), w3);
+  Q = mix(Q, 0.5*(Q+pQ), w3);
+  luma += u_crawl*0.30*chroma;
   return clamp(vec3(luma + 0.956*I + 0.621*Q,
                     luma - 0.272*I - 0.647*Q,
                     luma - 1.106*I + 1.703*Q), 0.0, 1.0);
@@ -768,13 +830,15 @@ void main(){
   float ab = u_aberr*0.0035;
   vec3 col;
   if(u_composite==1){
+    vec3 enc;
     if(u_aberr < 0.0001){
-      col = decodeSignal(uv, uv);
+      enc = decodeSignal(uv, uv);
     } else {
-      col.r = decodeSignal(uv+vec2(ab,0.0), uv+vec2(ab,0.0)).r;
-      col.g = decodeSignal(uv, uv).g;
-      col.b = decodeSignal(uv-vec2(ab,0.0), uv-vec2(ab,0.0)).b;
+      enc.r = decodeSignal(uv+vec2(ab,0.0), uv+vec2(ab,0.0)).r;
+      enc.g = decodeSignal(uv, uv).g;
+      enc.b = decodeSignal(uv-vec2(ab,0.0), uv-vec2(ab,0.0)).b;
     }
+    col = srgbToLinear(enc);
   } else {
     col.r = texture(u_src, uv+vec2(ab,0.0)).r;
     col.g = texture(u_src, uv).g;
@@ -823,39 +887,74 @@ void main(){
   col *= temp(u_temp);
   if(u_tint==1){ float l=dot(col,vec3(0.299,0.587,0.114)); col=vec3(l*1.0,l*0.62,l*0.05); }
   else if(u_tint==2){ float l=dot(col,vec3(0.299,0.587,0.114)); col=vec3(l*0.12,l*0.95,l*0.18); }
-  vec3 prev = texture(u_prev, vUv).rgb;
+  vec3 prev = srgbToLinear(texture(u_prev, vUv).rgb);
   col = mix(col, prev, u_persist*0.92);
   float vig = 1.0 - u_vig*0.75*smoothstep(0.25,1.0,length(cd*1.55));
   col *= vig;
-  float n = (rand(vUv*u_out + u_time*0.5)-0.5) * u_noise * 0.07;
+  float n = (rand(vUv*u_out + u_time*0.5)-0.5) * u_noise * 0.004;
   col += n;
-  col += pow(vig,4.0)*0.03;
-  outColor = vec4(pow(clamp(col,0.0,1.0), vec3(1.0/2.2)), 1.0);
+  col += pow(vig,4.0)*0.002;
+  outColor = vec4(linearToSrgb(clamp(col,0.0,1.0)), 1.0);
 }`;
 
 const fsComp = `#version 300 es
 precision highp float;
 in vec2 vUv; out vec4 outColor;
-uniform sampler2D u_src; uniform vec2 u_res; uniform float u_bleed;
+uniform sampler2D u_src; uniform vec2 u_active; uniform float u_compW;
+uniform float u_bleed; uniform float u_tape; uniform float u_time;
 const float TAU = 6.28318530718;
 const float SUB_CYCLES = ${SUB_CYCLES.toFixed(3)};
+const float TOTAL_CYCLES = 227.5;
+const float PEDESTAL = 0.30;
+const float ACTIVE_GAIN = 0.70;
+const float BURST_AMP = 0.20;
+vec3 linearToSrgb(vec3 c){
+  c = max(c, 0.0);
+  return mix(12.92*c, 1.055*pow(c, vec3(1.0/2.4))-0.055, step(vec3(0.0031308), c));
+}
 void main(){
-  float radius = 0.5 + u_bleed*3.2;
-  float ds = radius*0.5/u_res.x;
-  vec3 c0 = texture(u_src, vUv).rgb;
-  float i = 0.0, q = 0.0, wsum = 0.0;
-  for(int k=-2;k<=2;k++){
-    float w = (k==0) ? 6.0 : ((abs(k)==1) ? 4.0 : 1.0);
-    vec3 c = texture(u_src, vUv + vec2(float(k)*ds, 0.0)).rgb;
-    i += dot(c, vec3(0.596,-0.274,-0.322))*w;
-    q += dot(c, vec3(0.211,-0.523,0.312))*w;
-    wsum += w;
+  float line = floor(vUv.y*u_active.y);
+  float x = vUv.x*u_compW;
+  float blankW = u_compW - u_active.x;
+  float front = blankW*0.137;
+  float syncW = blankW*0.429;
+  float back = blankW*0.434;
+  float tapePh = u_tape*(0.06*sin(line*0.37 + u_time*1.3) + 0.03*sin(line*1.91 + u_time*2.7));
+  float signal;
+  if(x < blankW){
+    signal = PEDESTAL;
+    if(x >= front && x < front+syncW){
+      signal = 0.0;
+    } else {
+      float burstStart = front + syncW + back*0.22;
+      float burstW = u_compW*(9.0/TOTAL_CYCLES);
+      if(x > burstStart && x < burstStart+burstW){
+        float ph = TAU*(vUv.x*TOTAL_CYCLES + line*0.5) + tapePh;
+        signal = PEDESTAL + BURST_AMP*sin(ph);
+      }
+    }
+  } else {
+    float ax = (x-blankW)/max(u_active.x,1.0);
+    float jitter = u_tape*0.0025*sin(line*0.83 + u_time*1.7);
+    vec2 suv = vec2(clamp(ax+jitter,0.0,1.0), vUv.y);
+    vec3 c0 = linearToSrgb(texture(u_src, suv).rgb);
+    float radius = 0.5 + u_bleed*3.2;
+    float ds = radius*0.5/u_active.x;
+    float i = 0.0, q = 0.0, wsum = 0.0;
+    for(int k=-2;k<=2;k++){
+      float w = (k==0) ? 6.0 : ((abs(k)==1) ? 4.0 : 1.0);
+      vec3 c = linearToSrgb(texture(u_src, suv + vec2(float(k)*ds, 0.0)).rgb);
+      i += dot(c, vec3(0.596,-0.274,-0.322))*w;
+      q += dot(c, vec3(0.211,-0.523,0.312))*w;
+      wsum += w;
+    }
+    i /= wsum; q /= wsum;
+    float y = dot(c0, vec3(0.299,0.587,0.114));
+    float ph = TAU*(ax*SUB_CYCLES + line*0.5) + tapePh;
+    float comp = y + 0.5*(i*cos(ph) + q*sin(ph));
+    signal = PEDESTAL + ACTIVE_GAIN*comp;
   }
-  i /= wsum; q /= wsum;
-  float y = dot(c0, vec3(0.299,0.587,0.114));
-  float ph = TAU*(vUv.x*SUB_CYCLES + floor(vUv.y*u_res.y)*0.5);
-  float comp = y + 0.5*(i*cos(ph) + q*sin(ph));
-  outColor = vec4(clamp(comp,0.0,1.0), 0.0, 0.0, 1.0);
+  outColor = vec4(clamp(signal,0.0,1.0), 0.0, 0.0, 1.0);
 }`;
 
 const fsBlur = `#version 300 es
@@ -930,7 +1029,13 @@ const uCRT = {
   tint: gl.getUniformLocation(progCRT, 'u_tint'),
   fps: gl.getUniformLocation(progCRT, 'u_fps'),
   comp: gl.getUniformLocation(progCRT, 'u_comp'),
-  composite: gl.getUniformLocation(progCRT, 'u_composite')
+  compPrev: gl.getUniformLocation(progCRT, 'u_compPrev'),
+  composite: gl.getUniformLocation(progCRT, 'u_composite'),
+  activeStart: gl.getUniformLocation(progCRT, 'u_activeStart'),
+  activeFrac: gl.getUniformLocation(progCRT, 'u_activeFrac'),
+  burstCenter: gl.getUniformLocation(progCRT, 'u_burstCenter'),
+  burstQuarter: gl.getUniformLocation(progCRT, 'u_burstQuarter'),
+  tape: gl.getUniformLocation(progCRT, 'u_tape')
 };
 const uBlur = {
   tex: gl.getUniformLocation(progBlur, 'u_tex'),
@@ -939,8 +1044,11 @@ const uBlur = {
 };
 const uComp = {
   src: gl.getUniformLocation(progComp, 'u_src'),
-  res: gl.getUniformLocation(progComp, 'u_res'),
-  bleed: gl.getUniformLocation(progComp, 'u_bleed')
+  active: gl.getUniformLocation(progComp, 'u_active'),
+  compW: gl.getUniformLocation(progComp, 'u_compW'),
+  bleed: gl.getUniformLocation(progComp, 'u_bleed'),
+  tape: gl.getUniformLocation(progComp, 'u_tape'),
+  time: gl.getUniformLocation(progComp, 'u_time')
 };
 
 function tex(){
@@ -951,7 +1059,7 @@ function tex(){
   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
   return t;
 }
-const tSrc = tex(), tBloomA = tex(), tBloomB = tex(), tPrev = tex(), tComp = tex();
+const tSrc = tex(), tBloomA = tex(), tBloomB = tex(), tPrev = tex(), tComp = tex(), tCompPrev = tex();
 function makeFBO(t,w,h){
   const f=gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER,f);
   gl.bindTexture(gl.TEXTURE_2D,t); gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,w,h,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
@@ -962,16 +1070,25 @@ let W=1280,H=960;
 const fboA = makeFBO(tBloomA,W,H);
 const fboB = makeFBO(tBloomB,W,H);
 const fboPrev = makeFBO(tPrev,W,H);
-let compW=640, compH=480;
+let compLay = compLayout(640,480);
+let compW = compLay.compW, compH = compLay.compH;
 const fboComp = makeFBO(tComp,compW,compH);
+const fboCompPrev = makeFBO(tCompPrev,compW,compH);
 gl.bindFramebuffer(gl.FRAMEBUFFER,null);
 function ensureComp(w,h){
-  if(w===compW && h===compH) return;
-  compW=w; compH=h;
+  const L = compLayout(w,h);
+  const resized = (L.compW!==compW || L.compH!==compH);
+  compLay = L;
+  if(!resized) return;
+  compW=L.compW; compH=L.compH;
   gl.bindTexture(gl.TEXTURE_2D,tComp);
-  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,w,h,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,compW,compH,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
   gl.bindFramebuffer(gl.FRAMEBUFFER,fboComp);
   gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,tComp,0);
+  gl.bindTexture(gl.TEXTURE_2D,tCompPrev);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,compW,compH,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,fboCompPrev);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,tCompPrev,0);
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);
 }
 
@@ -983,6 +1100,7 @@ const state = {
   temp:0.72, tint:0, ca:0.18, maskT:2, maskI:0.35,
   crawl:0, bleed:0, inter:0.08, noise:0.06,
   composite:false,
+  tape:0,
   audioMode: 'pass',
   whine: 0.25, hum: 0.15, wow: 0.08, audioNoise: 0.12,
 };
@@ -1204,7 +1322,7 @@ function uploadSource(){
   else octx.drawImage(state.srcImg,0,0,tw,th);
   gl.bindTexture(gl.TEXTURE_2D,tSrc);
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,true);
-  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,off);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.SRGB8_ALPHA8,gl.RGBA,gl.UNSIGNED_BYTE,off);
   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
   $('#s-in').textContent = state.isVideo? `${state.srcVideo.videoWidth}×${state.srcVideo.videoHeight}` : `${state.srcImg.naturalWidth}×${state.srcImg.naturalHeight}`;
@@ -1228,12 +1346,17 @@ function render(t){
 
   if (state.composite) {
     gl.bindFramebuffer(gl.FRAMEBUFFER,fboComp);
-    gl.viewport(0,0,state.crtRes[0],state.crtRes[1]);
+    gl.viewport(0,0,compW,compH);
     gl.useProgram(progComp); gl.bindVertexArray(vaoComp);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D,tSrc); gl.uniform1i(uComp.src,0);
-    gl.uniform2f(uComp.res, state.crtRes[0], state.crtRes[1]);
+    gl.uniform2f(uComp.active, state.crtRes[0], state.crtRes[1]);
+    gl.uniform1f(uComp.compW, compW);
     gl.uniform1f(uComp.bleed, state.bleed);
+    gl.uniform1f(uComp.tape, state.tape);
+    gl.uniform1f(uComp.time, now);
     gl.drawArrays(gl.TRIANGLES,0,6);
+    gl.bindTexture(gl.TEXTURE_2D,tCompPrev);
+    gl.copyTexSubImage2D(gl.TEXTURE_2D,0,0,0,0,0,compW,compH);
   }
 
   gl.bindFramebuffer(gl.FRAMEBUFFER,fboA); gl.viewport(0,0,W,H);
@@ -1254,6 +1377,7 @@ function render(t){
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D,tBloomB); gl.uniform1i(uCRT.bloom,1);
   gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D,tPrev); gl.uniform1i(uCRT.prev,2);
   gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D,tComp); gl.uniform1i(uCRT.comp,3);
+  gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D,tCompPrev); gl.uniform1i(uCRT.compPrev,4);
   gl.uniform2f(uCRT.crtRes, state.crtRes[0], state.crtRes[1]);
   gl.uniform2f(uCRT.out, W,H);
   gl.uniform1f(uCRT.time, now);
@@ -1272,6 +1396,11 @@ function render(t){
   gl.uniform1i(uCRT.tint, state.tint);
   gl.uniform1f(uCRT.fps, state.fps);
   gl.uniform1i(uCRT.composite, state.composite ? 1 : 0);
+  gl.uniform1f(uCRT.activeStart, compLay.activeStart);
+  gl.uniform1f(uCRT.activeFrac, compLay.activeFrac);
+  gl.uniform1f(uCRT.burstCenter, compLay.burstCenter);
+  gl.uniform1f(uCRT.burstQuarter, compLay.burstQuarter);
+  gl.uniform1f(uCRT.tape, state.tape);
   gl.drawArrays(gl.TRIANGLES,0,6);
 
   gl.bindTexture(gl.TEXTURE_2D,tPrev);
@@ -1471,10 +1600,10 @@ $('#exportBtn').addEventListener('click',()=>{
 let isExporting = false;
 let exportCancel = false;
 
-function createExportTexture(w,h) {
+function createExportTexture(w,h,srgb=false) {
   const t = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, t);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.texImage2D(gl.TEXTURE_2D, 0, srgb?gl.SRGB8_ALPHA8:gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -1522,8 +1651,8 @@ $('#exportVideoBtn').addEventListener('click', async () => {
   // Declare resources outside try so finally can clean them up
   let mediaRecorder = null;
   let recordingPromise = null;
-  let expSrcTex = null, expBloomTexA = null, expBloomTexB = null, expPrevTex = null, expCRTTex = null, expCompTex = null;
-  let expSrcFBO = null, expBloomFBO_A = null, expBloomFBO_B = null, expCRTFBO = null, expCompFBO = null;
+  let expSrcTex = null, expBloomTexA = null, expBloomTexB = null, expPrevTex = null, expCRTTex = null, expCompTex = null, expCompPrevTex = null;
+  let expSrcFBO = null, expBloomFBO_A = null, expBloomFBO_B = null, expCRTFBO = null, expCompFBO = null, expCompPrevFBO = null;
 
   try {
     const videoWidth = v.videoWidth;
@@ -1572,15 +1701,17 @@ $('#exportVideoBtn').addEventListener('click', async () => {
     const expW = videoWidth;
     const expH = videoHeight;
 
-    expSrcTex = createExportTexture(expW, expH);
+    expSrcTex = createExportTexture(expW, expH, true);
     expBloomTexA = createExportTexture(expW, expH);
     expBloomTexB = createExportTexture(expW, expH);
     expPrevTex = createExportTexture(expW, expH);
     expCRTTex = createExportTexture(expW, expH);
-    expCompTex = createExportTexture(state.crtRes[0], state.crtRes[1]);
+    expCompTex = createExportTexture(compLay.compW, compLay.compH);
+    expCompPrevTex = createExportTexture(compLay.compW, compLay.compH);
 
     expSrcFBO = createExportFBO(expSrcTex);
     expCompFBO = createExportFBO(expCompTex);
+    expCompPrevFBO = createExportFBO(expCompPrevTex);
     expBloomFBO_A = createExportFBO(expBloomTexA);
     expBloomFBO_B = createExportFBO(expBloomTexB);
     expCRTFBO = gl.createFramebuffer();
@@ -1612,17 +1743,22 @@ $('#exportVideoBtn').addEventListener('click', async () => {
       exportOffCtx.drawImage(v, 0, 0, state.crtRes[0], state.crtRes[1]);
       gl.bindTexture(gl.TEXTURE_2D, expSrcTex);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, exportOff);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.SRGB8_ALPHA8, gl.RGBA, gl.UNSIGNED_BYTE, exportOff);
 
       if (state.composite) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, expCompFBO);
-        gl.viewport(0, 0, state.crtRes[0], state.crtRes[1]);
+        gl.viewport(0, 0, compLay.compW, compLay.compH);
         gl.useProgram(progComp); gl.bindVertexArray(vaoComp);
         gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, expSrcTex);
         gl.uniform1i(uComp.src, 0);
-        gl.uniform2f(uComp.res, state.crtRes[0], state.crtRes[1]);
+        gl.uniform2f(uComp.active, state.crtRes[0], state.crtRes[1]);
+        gl.uniform1f(uComp.compW, compLay.compW);
         gl.uniform1f(uComp.bleed, state.bleed);
+        gl.uniform1f(uComp.tape, state.tape);
+        gl.uniform1f(uComp.time, targetTime);
         gl.drawArrays(gl.TRIANGLES, 0, 6);
+        gl.bindTexture(gl.TEXTURE_2D, expCompPrevTex);
+        gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, compLay.compW, compLay.compH);
       }
 
       // --- Bloom pass (horizontal) ---
@@ -1660,6 +1796,9 @@ $('#exportVideoBtn').addEventListener('click', async () => {
       gl.activeTexture(gl.TEXTURE3);
       gl.bindTexture(gl.TEXTURE_2D, expCompTex);
       gl.uniform1i(uCRT.comp, 3);
+      gl.activeTexture(gl.TEXTURE4);
+      gl.bindTexture(gl.TEXTURE_2D, expCompPrevTex);
+      gl.uniform1i(uCRT.compPrev, 4);
       gl.uniform2f(uCRT.crtRes, state.crtRes[0], state.crtRes[1]);
       gl.uniform2f(uCRT.out, expW, expH);
       gl.uniform1f(uCRT.time, targetTime);
@@ -1678,6 +1817,11 @@ $('#exportVideoBtn').addEventListener('click', async () => {
       gl.uniform1i(uCRT.tint, state.tint);
       gl.uniform1f(uCRT.fps, state.fps);
       gl.uniform1i(uCRT.composite, state.composite ? 1 : 0);
+      gl.uniform1f(uCRT.activeStart, compLay.activeStart);
+      gl.uniform1f(uCRT.activeFrac, compLay.activeFrac);
+      gl.uniform1f(uCRT.burstCenter, compLay.burstCenter);
+      gl.uniform1f(uCRT.burstQuarter, compLay.burstQuarter);
+      gl.uniform1f(uCRT.tape, state.tape);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
 
       // Read pixels into capCanvas
@@ -1730,8 +1874,8 @@ $('#exportVideoBtn').addEventListener('click', async () => {
     if (mediaRecorder && mediaRecorder.state !== 'inactive') {
       try { mediaRecorder.stop(); } catch(e){}
     }
-    [expSrcTex, expBloomTexA, expBloomTexB, expPrevTex, expCRTTex, expCompTex].forEach(t => { if(t) gl.deleteTexture(t); });
-    [expSrcFBO, expBloomFBO_A, expBloomFBO_B, expCRTFBO, expCompFBO].forEach(f => { if(f) gl.deleteFramebuffer(f); });
+    [expSrcTex, expBloomTexA, expBloomTexB, expPrevTex, expCRTTex, expCompTex, expCompPrevTex].forEach(t => { if(t) gl.deleteTexture(t); });
+    [expSrcFBO, expBloomFBO_A, expBloomFBO_B, expCRTFBO, expCompFBO, expCompPrevFBO].forEach(f => { if(f) gl.deleteFramebuffer(f); });
 
     exportInProgress = false;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -1750,11 +1894,11 @@ $('#cancelExport').addEventListener('click', () => {
 
 // presets
 const presets={
- trinitron:{res:'640x480',scan:72,bloom:58,brad:48,persist:12,curve:8,vig:58,temp:28,tint:0,ca:22,mask:1,maskI:52,crawl:58,bleed:48,inter:52,noise:18,fps:60,whine:35,hum:25,wow:12,audioNoise:18,audio:'authentic',comp:1},
+ trinitron:{res:'640x480',scan:72,bloom:58,brad:48,persist:12,curve:8,vig:58,temp:28,tint:0,ca:22,mask:1,maskI:52,crawl:58,bleed:48,inter:52,noise:18,fps:60,whine:35,hum:25,wow:12,audioNoise:18,audio:'authentic',tape:0.3,comp:1},
  vga:{res:'640x480',scan:32,bloom:26,brad:30,persist:5,curve:5,vig:35,temp:72,tint:0,ca:18,mask:2,maskI:35,crawl:0,bleed:0,inter:8,noise:6,fps:60,whine:15,hum:10,wow:4,audioNoise:8,audio:'pass',comp:0},
  arcade:{res:'256x224',scan:92,bloom:52,brad:46,persist:18,curve:24,vig:52,temp:35,tint:0,ca:28,mask:3,maskI:70,crawl:0,bleed:0,inter:0,noise:14,fps:60,whine:45,hum:30,wow:18,audioNoise:22,audio:'authentic',comp:0},
  green:{res:'640x480',scan:62,bloom:34,brad:38,persist:42,curve:14,vig:40,temp:10,tint:2,ca:0,mask:0,maskI:0,crawl:0,bleed:0,inter:12,noise:10,fps:60,whine:20,hum:35,wow:6,audioNoise:15,audio:'authentic',comp:0},
- vhs:{res:'320x240',scan:52,bloom:44,brad:55,persist:14,curve:16,vig:54,temp:22,tint:0,ca:34,mask:2,maskI:38,crawl:82,bleed:78,inter:78,noise:48,fps:30,whine:30,hum:40,wow:25,audioNoise:35,audio:'authentic',comp:1},
+ vhs:{res:'320x240',scan:52,bloom:44,brad:55,persist:14,curve:16,vig:54,temp:22,tint:0,ca:34,mask:2,maskI:38,crawl:82,bleed:78,inter:78,noise:48,fps:30,whine:30,hum:40,wow:25,audioNoise:35,audio:'authentic',tape:1.0,comp:1},
 };
 $('#presets').addEventListener('click',e=>{
   const b=e.target.closest('.pill'); if(!b) return;
@@ -1763,7 +1907,7 @@ $('#presets').addEventListener('click',e=>{
   $('#c-res').value=p.res;
   [['#c-scan',p.scan],['#c-bloom',p.bloom],['#c-brad',p.brad],['#c-persist',p.persist],['#c-curve',p.curve],['#c-vig',p.vig],['#c-temp',p.temp],['#c-ca',p.ca],['#c-maskint',p.maskI],['#c-crawl',p.crawl],['#c-bleed',p.bleed],['#c-inter',p.inter],['#c-noise',p.noise],['#c-whine',p.whine],['#c-hum',p.hum],['#c-wow',p.wow],['#c-an',p.audioNoise]].forEach(([sel,v])=>{$(sel).value=v;$(sel).dispatchEvent(new Event('input'))});
   $('#c-mask').value=p.mask; state.maskT=p.mask; updatePitchStat();
-  $('#c-composite').value=p.comp?'1':'0'; state.composite=!!p.comp;
+  $('#c-composite').value=p.comp?'1':'0'; state.composite=!!p.comp; state.tape=p.tape||0;
   [...$('#c-tint').children].forEach(btn=>btn.classList.toggle('active', parseInt(btn.dataset.v)===p.tint)); state.tint=p.tint;
   [...$('#c-fps').children].forEach(btn=>btn.classList.toggle('active', parseInt(btn.dataset.v)===p.fps)); state.fps=p.fps; $('#s-fps').textContent=p.fps+' Hz';
   state.audioMode = p.audio || 'pass';
@@ -1781,7 +1925,7 @@ const edu=$('#edu'); $('#eduToggle').onclick=()=>edu.classList.toggle('open'); $
 
 // ===== CLEAR & RESET =====
 // "Neutral" = clean pass-through baseline (minimal CRT processing).
-const neutralSettings={res:'800x600',scan:0,bloom:0,brad:0,persist:0,curve:0,vig:0,temp:30,tint:0,ca:0,mask:2,maskI:0,crawl:0,bleed:0,inter:0,noise:0,fps:60,whine:0,hum:0,wow:0,audioNoise:0,audio:'off',comp:0};
+const neutralSettings={res:'800x600',scan:0,bloom:0,brad:0,persist:0,curve:0,vig:0,temp:30,tint:0,ca:0,mask:2,maskI:0,crawl:0,bleed:0,inter:0,noise:0,fps:60,whine:0,hum:0,wow:0,audioNoise:0,audio:'off',tape:0,comp:0};
 
 function clearCanvasGL(){
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);
@@ -1815,7 +1959,7 @@ function applySettings(p){
   $('#c-res').value=p.res;
   [['#c-scan',p.scan],['#c-bloom',p.bloom],['#c-brad',p.brad],['#c-persist',p.persist],['#c-curve',p.curve],['#c-vig',p.vig],['#c-temp',p.temp],['#c-ca',p.ca],['#c-maskint',p.maskI],['#c-crawl',p.crawl],['#c-bleed',p.bleed],['#c-inter',p.inter],['#c-noise',p.noise],['#c-whine',p.whine],['#c-hum',p.hum],['#c-wow',p.wow],['#c-an',p.audioNoise]].forEach(([sel,v])=>{$(sel).value=v;$(sel).dispatchEvent(new Event('input'))});
   $('#c-mask').value=p.mask; state.maskT=p.mask; updatePitchStat();
-  $('#c-composite').value=p.comp?'1':'0'; state.composite=!!p.comp;
+  $('#c-composite').value=p.comp?'1':'0'; state.composite=!!p.comp; state.tape=p.tape||0;
   [...$('#c-tint').children].forEach(btn=>btn.classList.toggle('active', parseInt(btn.dataset.v)===p.tint)); state.tint=p.tint;
   [...$('#c-fps').children].forEach(btn=>btn.classList.toggle('active', parseInt(btn.dataset.v)===p.fps)); state.fps=p.fps; $('#s-fps').textContent=p.fps+' Hz';
   state.audioMode=p.audio||'pass';
